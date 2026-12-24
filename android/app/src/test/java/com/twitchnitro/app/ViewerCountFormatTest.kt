@@ -1,12 +1,17 @@
 package com.twitchnitro.app
 
+import com.twitchnitro.app.player.PlayerPlaybackState
+import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.ui.components.formatViewerCount
 import com.twitchnitro.app.ui.screens.ChatMergeOp
 import com.twitchnitro.app.ui.screens.ChatMessageUi
 import com.twitchnitro.app.ui.screens.ChatSegmentUi
+import com.twitchnitro.app.ui.screens.canAttachToEngine
 import com.twitchnitro.app.ui.screens.formatQualityLabel
 import com.twitchnitro.app.ui.screens.mergeChatBuffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ViewerCountFormatTest {
@@ -77,5 +82,44 @@ class ViewerCountFormatTest {
         )
 
         assertEquals(listOf("3", "4", "5"), merged.map { it.id })
+    }
+
+    @Test
+    fun mergeChatBufferPreservesPreReconnectHistoryOnRefresh() {
+        val prePip = listOf(msg("1", "before1"), msg("2", "before2"))
+        val merged = mergeChatBuffer(
+            current = prePip,
+            ops = listOf(
+                ChatMergeOp.Append(msg("3", "KEKW")),
+                ChatMergeOp.Refresh(listOf(msg("3", "KEKW", isEmote = true))),
+            ),
+            maxMessages = 400,
+        )
+
+        assertEquals(listOf("1", "2", "3"), merged.map { it.id })
+        assertEquals(1, merged[2].segments.count { it is ChatSegmentUi.Emote })
+    }
+
+    @Test
+    fun canAttachToEngineHandlesActivePausedStoppedAndErrorStates() {
+        val qualities = listOf(QualityOption("auto", "Auto", "https://example.invalid/m.m3u8"))
+        val playing = PlayerPlaybackState(
+            hasActiveMedia = true,
+            isPlaying = true,
+            activeChannelLogin = "caedrel",
+            availableQualities = qualities,
+        )
+        assertTrue(canAttachToEngine(playing, "Caedrel"))
+
+        val paused = playing.copy(isPlaying = false, isBuffering = false)
+        assertTrue(canAttachToEngine(paused, "caedrel"))
+
+        val stopped = playing.copy(hasActiveMedia = false, activeChannelLogin = "", availableQualities = emptyList())
+        assertFalse(canAttachToEngine(stopped, "caedrel"))
+
+        val errored = playing.copy(errorMessage = "Network error")
+        assertFalse(canAttachToEngine(errored, "caedrel"))
+
+        assertFalse(canAttachToEngine(playing, "other_channel"))
     }
 }

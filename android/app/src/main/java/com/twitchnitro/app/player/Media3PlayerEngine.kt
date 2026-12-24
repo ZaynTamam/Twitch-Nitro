@@ -58,8 +58,11 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
+            val active = (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY) &&
+                currentChannelLogin.isNotBlank()
             _state.update {
                 it.copy(
+                    hasActiveMedia = active,
                     isBuffering = playbackState == Player.STATE_BUFFERING,
                     isPlaying = exoPlayer.isPlaying,
                     errorMessage = if (playbackState == Player.STATE_READY) null else it.errorMessage,
@@ -74,6 +77,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
         override fun onPlayerError(error: PlaybackException) {
             _state.update {
                 it.copy(
+                    hasActiveMedia = false,
                     isBuffering = false,
                     isPlaying = false,
                     errorMessage = error.localizedMessage ?: "Playback failed",
@@ -91,6 +95,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
         title: String,
         masterPlaylistUrl: String,
         initialQuality: QualityOption?,
+        availableQualities: List<QualityOption>,
     ) {
         currentChannelLogin = channelLogin
         currentTitle = title
@@ -101,9 +106,11 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
 
         _state.update {
             it.copy(
+                hasActiveMedia = true,
                 activeChannelLogin = channelLogin,
                 activeTitle = title,
                 activeQualityId = targetId,
+                availableQualities = availableQualities,
                 isAudioOnly = initialQuality?.isAudioOnly == true,
                 isBuffering = true,
                 errorMessage = null,
@@ -185,9 +192,12 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
         currentMasterUrl = ""
         _state.update {
             it.copy(
+                hasActiveMedia = false,
                 isPlaying = false,
                 isBuffering = false,
                 isAudioOnly = false,
+                activeQualityId = PlayerPlaybackState.AUTO_QUALITY_ID,
+                availableQualities = emptyList(),
                 activeChannelLogin = "",
                 activeTitle = "",
                 errorMessage = null,

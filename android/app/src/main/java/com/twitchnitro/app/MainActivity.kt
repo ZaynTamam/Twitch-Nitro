@@ -30,9 +30,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.player.PlaybackService
@@ -233,6 +235,10 @@ private fun TwitchNitroRoot(
 
     NavDisplay(
         backStack = backStack,
+        entryDecorators = listOf(
+            rememberSaveableStateHolderNavEntryDecorator(),
+            rememberViewModelStoreNavEntryDecorator(),
+        ),
         onBack = {
             if (backStack.size > 1) {
                 backStack.removeAt(backStack.lastIndex)
@@ -319,6 +325,7 @@ private fun TwitchNitroRoot(
 
                 DisposableEffect(channel.login) {
                     onDispose {
+                        playerVm.setChatActive(false)
                         onResetOrientation()
                         onWatchingChanged(false)
                     }

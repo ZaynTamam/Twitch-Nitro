@@ -5,17 +5,24 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.twitchnitro.app.data.NitroRepository
+import com.twitchnitro.app.data.suspendRunCatching
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.player.VideoPlayerEngine
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import uniffi.twitch_ffi.FfiChatConnectionState
 import uniffi.twitch_ffi.FfiChatEvent
 import uniffi.twitch_ffi.FfiChatMessage
@@ -70,28 +77,65 @@ class PlayerViewModel(
     viewerCount: Long,
 ) : ViewModel() {
 
+    private val initialPlayback = playerEngine.state.value
+    private val attachedOnInit = canAttachToEngine(initialPlayback, channelLogin)
+
     private val _uiState = MutableStateFlow(
         PlayerScreenUiState(
             channelLogin = channelLogin,
             displayName = displayName.ifBlank { channelLogin },
             title = title,
             viewerCount = viewerCount,
+            isResolvingStream = !attachedOnInit,
+            qualities = if (attachedOnInit) initialPlayback.availableQualities else emptyList(),
+            playback = initialPlayback,
             canSendChat = repo.credentials.value != null,
         ),
     )
     val uiState: StateFlow<PlayerScreenUiState> = _uiState.asStateFlow()
 
+    private val sessionMutex = Mutex()
+    private val noticeCounter = AtomicLong(0L)
     private var chatSession: FfiChatSession? = null
     private var chatJob: Job? = null
+    private var resolveJob: Job? = null
     private var isChatActive: Boolean = false
+    private var lastAuthToken: String? = repo.credentials.value?.accessToken
 
     init {
         viewModelScope.launch {
             playerEngine.state.collect { playback ->
-                _uiState.update { it.copy(playback = playback) }
+                _uiState.update { state ->
+                    val syncedQualities = if (
+                        playback.activeChannelLogin.equals(channelLogin, ignoreCase = true) &&
+                        playback.availableQualities.isNotEmpty()
+                    ) {
+                        playback.availableQualities
+                    } else {
+                        state.qualities
+                    }
+                    state.copy(
+                        playback = playback,
+                        qualities = syncedQualities,
+                    )
+                }
             }
         }
-        resolveAndPlay()
+        viewModelScope.launch {
+            repo.credentials.collect { creds ->
+                val nextToken = creds?.accessToken
+                if (nextToken != lastAuthToken) {
+                    lastAuthToken = nextToken
+                    _uiState.update { it.copy(canSendChat = creds != null, chatError = null) }
+                    if (isChatActive) {
+                        startChatJob()
+                    }
+                }
+            }
+        }
+        if (!attachedOnInit) {
+            resolveAndPlay()
+        }
         setChatActive(true)
     }
 
@@ -103,40 +147,26 @@ class PlayerViewModel(
         if (isChatActive == active) return
         isChatActive = active
         if (active) {
-            connectChat()
+            startChatJob()
         } else {
-            disconnectChatInternal()
+            stopChatJob()
         }
     }
 
-    private fun disconnectChatInternal() {
+    private fun stopChatJob() {
         chatJob?.cancel()
         chatJob = null
-        val session = chatSession
-        chatSession = null
-        if (session != null) {
-            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-                try {
-                    session.disconnect()
-                } catch (_: Throwable) {
-                    // Best-effort shutdown.
-                } finally {
-                    try {
-                        session.close()
-                    } catch (_: Throwable) {
-                        // Already destroyed.
-                    }
-                }
-            }
-        }
     }
 
     fun resolveAndPlay() {
-        viewModelScope.launch {
+        resolveJob?.cancel()
+        var currentJob: Job? = null
+        currentJob = viewModelScope.launch {
             _uiState.update { it.copy(isResolvingStream = true, resolveError = null) }
-            runCatching { repo.resolveStream(channelLogin) }
+            suspendRunCatching { repo.resolveStream(channelLogin) }
                 .fold(
                     onSuccess = { resolved ->
+                        if (!isActive || resolveJob !== currentJob) return@fold
                         val options = buildList {
                             add(
                                 QualityOption(
@@ -156,6 +186,7 @@ class PlayerViewModel(
                                 )
                             }
                         }
+                        if (!isActive || resolveJob !== currentJob) return@fold
                         _uiState.update {
                             it.copy(
                                 isResolvingStream = false,
@@ -168,9 +199,11 @@ class PlayerViewModel(
                             title = _uiState.value.title,
                             masterPlaylistUrl = resolved.masterPlaylistUrl,
                             initialQuality = options.firstOrNull(),
+                            availableQualities = options,
                         )
                     },
                     onFailure = { err ->
+                        if (!isActive || resolveJob !== currentJob) return@fold
                         _uiState.update {
                             it.copy(
                                 isResolvingStream = false,
@@ -180,72 +213,120 @@ class PlayerViewModel(
                     },
                 )
         }
+        resolveJob = currentJob
     }
 
-    private fun connectChat() {
-        chatJob?.cancel()
+    private fun startChatJob() {
+        val previousJob = chatJob
+        previousJob?.cancel()
         chatJob = viewModelScope.launch(Dispatchers.Default) {
-            val session = runCatching {
-                repo.joinChat(channelLogin, broadcasterId.ifBlank { null })
-            }.getOrElse { err ->
+            previousJob?.join()
+            ensureActive()
+
+            var localSession: FfiChatSession? = null
+            try {
+                // Join inside NonCancellable so if cancellation lands mid-flight,
+                // we still capture and deterministically close the returned FFI handle.
+                val joined = suspendRunCatching {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        repo.joinChat(channelLogin, broadcasterId.ifBlank { null })
+                    }
+                }.getOrElse { err ->
+                    _uiState.update {
+                        it.copy(
+                            chatState = FfiChatConnectionState.DISCONNECTED,
+                            chatError = err.message ?: "Chat unavailable",
+                        )
+                    }
+                    return@launch
+                }
+                localSession = joined
+                ensureActive()
+
+                sessionMutex.withLock {
+                    chatSession = joined
+                }
                 _uiState.update {
                     it.copy(
-                        chatState = FfiChatConnectionState.DISCONNECTED,
-                        chatError = err.message ?: "Chat unavailable",
+                        canSendChat = joined.canSend(),
+                        chatError = null,
                     )
                 }
-                return@launch
-            }
-            chatSession = session
-            _uiState.update { it.copy(canSendChat = session.canSend()) }
 
-            var rolling = emptyList<ChatMessageUi>()
-            var noticeSeq = 0L
-            while (isActive) {
-                val batch = runCatching { session.nextBatch(75u, 40u) }.getOrNull() ?: break
-                if (batch.isEmpty()) continue
+                // Preserve existing chat history across PiP, lifecycle, and auth reconnects.
+                var rolling = _uiState.value.messages
+                while (isActive) {
+                    val batch = suspendRunCatching {
+                        withContext(Dispatchers.IO) {
+                            joined.nextBatch(75u, 40u)
+                        }
+                    }.getOrElse { break }
+                    if (batch.isEmpty()) continue
 
-                var nextState = _uiState.value.chatState
-                val ops = ArrayList<ChatMergeOp>(batch.size)
+                    var nextState = _uiState.value.chatState
+                    val ops = ArrayList<ChatMergeOp>(batch.size)
 
-                for (event in batch) {
-                    when (event) {
-                        is FfiChatEvent.StateChanged -> nextState = event.state
-                        is FfiChatEvent.Notice -> {
-                            noticeSeq += 1L
-                            ops.add(
-                                ChatMergeOp.Append(
-                                    ChatMessageUi(
-                                        id = "notice-$noticeSeq",
-                                        displayName = "",
-                                        colorHex = null,
-                                        badges = emptyList(),
-                                        segments = listOf(ChatSegmentUi.Text(event.text)),
-                                        isAction = false,
-                                        isSystem = true,
+                    for (event in batch) {
+                        when (event) {
+                            is FfiChatEvent.StateChanged -> nextState = event.state
+                            is FfiChatEvent.Notice -> {
+                                val seq = noticeCounter.incrementAndGet()
+                                ops.add(
+                                    ChatMergeOp.Append(
+                                        ChatMessageUi(
+                                            id = "notice-$seq",
+                                            displayName = "",
+                                            colorHex = null,
+                                            badges = emptyList(),
+                                            segments = listOf(ChatSegmentUi.Text(event.text)),
+                                            isAction = false,
+                                            isSystem = true,
+                                        ),
                                     ),
-                                ),
-                            )
-                        }
-                        is FfiChatEvent.HistoryRefresh -> {
-                            ops.add(ChatMergeOp.Refresh(event.messages.map(::toUi)))
-                        }
-                        is FfiChatEvent.Message -> {
-                            ops.add(ChatMergeOp.Append(toUi(event.message)))
+                                )
+                            }
+                            is FfiChatEvent.HistoryRefresh -> {
+                                ops.add(ChatMergeOp.Refresh(event.messages.map(::toUi)))
+                            }
+                            is FfiChatEvent.Message -> {
+                                ops.add(ChatMergeOp.Append(toUi(event.message)))
+                            }
                         }
                     }
-                }
 
-                val messagesChanged = ops.isNotEmpty()
-                if (messagesChanged) {
-                    rolling = mergeChatBuffer(rolling, ops, MAX_CHAT_MESSAGES)
-                }
+                    val messagesChanged = ops.isNotEmpty()
+                    if (messagesChanged) {
+                        rolling = mergeChatBuffer(rolling, ops, MAX_CHAT_MESSAGES)
+                    }
 
-                _uiState.update { state ->
-                    state.copy(
-                        chatState = nextState,
-                        messages = if (messagesChanged) rolling else state.messages,
-                    )
+                    _uiState.update { state ->
+                        state.copy(
+                            chatState = nextState,
+                            messages = if (messagesChanged) rolling else state.messages,
+                        )
+                    }
+                }
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    val toClose = sessionMutex.withLock {
+                        val active = localSession ?: chatSession
+                        if (chatSession === active) {
+                            chatSession = null
+                        }
+                        active
+                    }
+                    if (toClose != null) {
+                        try {
+                            toClose.disconnect()
+                        } catch (_: Throwable) {
+                            // Best-effort shutdown.
+                        }
+                        try {
+                            toClose.close()
+                        } catch (_: Throwable) {
+                            // Already destroyed.
+                        }
+                    }
                 }
             }
         }
@@ -269,21 +350,26 @@ class PlayerViewModel(
 
     fun sendChatMessage() {
         val text = _uiState.value.composerText.trim()
-        val session = chatSession ?: return
         if (text.isEmpty()) return
 
         _uiState.update { it.copy(composerText = "") }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { session.sendMessage(text) }
-                .onFailure { err ->
-                    _uiState.update { it.copy(chatError = err.message ?: "Failed to send message") }
+            suspendRunCatching {
+                sessionMutex.withLock {
+                    val session = chatSession ?: throw IllegalStateException("Chat is reconnecting")
+                    session.sendMessage(text)
                 }
+            }.onFailure { err ->
+                _uiState.update { it.copy(chatError = err.message ?: "Failed to send message") }
+            }
         }
     }
 
     override fun onCleared() {
+        resolveJob?.cancel()
+        resolveJob = null
         isChatActive = false
-        disconnectChatInternal()
+        stopChatJob()
         super.onCleared()
     }
 
@@ -340,6 +426,16 @@ fun formatQualityLabel(rawName: String, isAudioOnly: Boolean): String {
         .replace('_', ' ')
 }
 
+internal fun canAttachToEngine(
+    playback: PlayerPlaybackState,
+    channelLogin: String,
+): Boolean {
+    return playback.hasActiveMedia &&
+        playback.activeChannelLogin.equals(channelLogin, ignoreCase = true) &&
+        playback.availableQualities.isNotEmpty() &&
+        playback.errorMessage == null
+}
+
 internal sealed interface ChatMergeOp {
     data class Append(val message: ChatMessageUi) : ChatMergeOp
     data class Refresh(val messages: List<ChatMessageUi>) : ChatMergeOp
@@ -351,7 +447,7 @@ internal fun mergeChatBuffer(
     maxMessages: Int = 400,
 ): List<ChatMessageUi> {
     if (maxMessages <= 0) return emptyList()
-    var ordered = LinkedHashMap<String, ChatMessageUi>(maxMessages)
+    val ordered = LinkedHashMap<String, ChatMessageUi>(maxMessages)
     for (msg in current) {
         ordered[msg.id] = msg
     }
@@ -359,28 +455,14 @@ internal fun mergeChatBuffer(
     for (op in ops) {
         when (op) {
             is ChatMergeOp.Refresh -> {
-                val next = LinkedHashMap<String, ChatMessageUi>(maxMessages)
-                val refreshedIds = HashSet<String>(op.messages.size)
+                // Update existing messages in place (preserving chronological position and
+                // pre-reconnect history) and append any newly refreshed items.
                 for (msg in op.messages) {
-                    next[msg.id] = msg
-                    refreshedIds.add(msg.id)
+                    ordered[msg.id] = msg
                 }
-                if (ordered.isNotEmpty() && refreshedIds.isNotEmpty()) {
-                    val existingList = ordered.values.toList()
-                    val lastOverlapIdx = existingList.indexOfLast { it.id in refreshedIds }
-                    if (lastOverlapIdx >= 0 && lastOverlapIdx < existingList.lastIndex) {
-                        for (i in (lastOverlapIdx + 1)..existingList.lastIndex) {
-                            val tailMsg = existingList[i]
-                            if (!next.containsKey(tailMsg.id)) {
-                                next[tailMsg.id] = tailMsg
-                            }
-                        }
-                    }
+                while (ordered.size > maxMessages && ordered.isNotEmpty()) {
+                    ordered.remove(ordered.keys.first())
                 }
-                while (next.size > maxMessages && next.isNotEmpty()) {
-                    next.remove(next.keys.first())
-                }
-                ordered = next
             }
             is ChatMergeOp.Append -> {
                 if (!ordered.containsKey(op.message.id)) {

@@ -37,15 +37,22 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -78,13 +85,51 @@ fun ChatPanel(
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    var isAutoScrollEnabled by remember { mutableStateOf(true) }
 
-    // With reverseLayout = true, newest message is always at index 0.
-    // New bursts prepend at index 0 without ever dislodging an anchored viewport,
-    // and scrolling up into history naturally increases firstVisibleItemIndex > 0.
-    val isScrolledUp by remember {
+    val isAtBottom by remember {
         derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 120
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        }
+    }
+
+    // Re-enable auto-scroll only once user settles back at the newest message (index 0, offset 0).
+    LaunchedEffect(isAtBottom, listState.isScrollInProgress) {
+        if (!isAutoScrollEnabled && isAtBottom && !listState.isScrollInProgress) {
+            isAutoScrollEnabled = true
+        }
+    }
+
+    // With reverseLayout = true and stable key = { id }, new messages prepend at index 0
+    // and shift firstVisibleItemIndex upward. Snap instantly to index 0 while auto-scroll is active.
+    val latestMessageId = messages.lastOrNull()?.id
+    LaunchedEffect(latestMessageId, messages.size, isAutoScrollEnabled) {
+        if (isAutoScrollEnabled && messages.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    val nestedScrollConnection = remember(listState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // In reverseLayout = true, dragging finger downward (available.y > 0) scrolls
+                // toward older history (away from newest message at index 0).
+                if (source == NestedScrollSource.UserInput && available.y > 0f && listState.canScrollForward) {
+                    isAutoScrollEnabled = false
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && consumed.y > 0f) {
+                    isAutoScrollEnabled = false
+                }
+                return Offset.Zero
+            }
         }
     }
 
@@ -116,7 +161,12 @@ fun ChatPanel(
             HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .nestedScroll(nestedScrollConnection),
+        ) {
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
@@ -134,7 +184,7 @@ fun ChatPanel(
             }
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = isScrolledUp && messages.isNotEmpty(),
+                visible = !isAutoScrollEnabled && messages.isNotEmpty(),
                 enter = fadeIn(tween(NitroMotion.HudEnterMs, easing = NitroMotion.EaseOut)),
                 exit = fadeOut(tween(NitroMotion.HudExitMs, easing = NitroMotion.EaseOut)),
                 modifier = Modifier
@@ -147,8 +197,9 @@ fun ChatPanel(
                         .background(NitroColors.SurfaceElevated)
                         .border(0.5.dp, NitroColors.HairlineStrong, RoundedCornerShape(16.dp))
                         .clickable {
+                            isAutoScrollEnabled = true
                             scope.launch {
-                                listState.animateScrollToItem(0)
+                                listState.scrollToItem(0)
                             }
                         }
                         .padding(horizontal = 12.dp, vertical = 7.dp),

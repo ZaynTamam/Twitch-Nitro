@@ -14,12 +14,14 @@ data class QualityOption(
 
 @Immutable
 data class PlayerPlaybackState(
+    val hasActiveMedia: Boolean = false,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val isMuted: Boolean = false,
     val isAudioOnly: Boolean = false,
     val errorMessage: String? = null,
     val activeQualityId: String = AUTO_QUALITY_ID,
+    val availableQualities: List<QualityOption> = emptyList(),
     val activeChannelLogin: String = "",
     val activeTitle: String = "",
 ) {
@@ -40,6 +42,7 @@ interface VideoPlayerEngine {
         title: String,
         masterPlaylistUrl: String,
         initialQuality: QualityOption?,
+        availableQualities: List<QualityOption> = emptyList(),
     )
 
     fun selectQuality(option: QualityOption)
