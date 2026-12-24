@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.ContentFrame
 import com.twitchnitro.app.player.QualityOption
@@ -288,7 +289,10 @@ fun Media3VideoSurface(
     playerEngine: VideoPlayerEngine,
     modifier: Modifier = Modifier,
 ) {
-    val player = remember(playerEngine) { playerEngine.media3Player() }
+    val playback by playerEngine.state.collectAsStateWithLifecycle()
+    val player = remember(playerEngine, playback.playerGeneration) {
+        playerEngine.media3Player()
+    }
     if (player != null) {
         ContentFrame(
             player = player,

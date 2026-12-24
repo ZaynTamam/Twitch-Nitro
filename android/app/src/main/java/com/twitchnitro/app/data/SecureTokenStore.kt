@@ -35,6 +35,41 @@ data class StoredCredentials(
     val displayName: String,
 )
 
+data class PendingPkceState(
+    val clientId: String,
+    val codeVerifier: String,
+    val state: String,
+    val redirectUri: String,
+)
+
+internal fun encodePendingPkce(state: PendingPkceState): String {
+    val parts = listOf(state.clientId, state.codeVerifier, state.state, state.redirectUri)
+    return parts.joinToString(separator = "") { "${it.length}:$it" }
+}
+
+internal fun decodePendingPkce(raw: String): PendingPkceState? {
+    val values = ArrayList<String>(4)
+    var idx = 0
+    repeat(4) {
+        val colon = raw.indexOf(':', idx)
+        if (colon <= idx) return null
+        val len = raw.substring(idx, colon).toIntOrNull() ?: return null
+        if (len < 0) return null
+        val start = colon + 1
+        val end = start + len
+        if (end > raw.length) return null
+        values.add(raw.substring(start, end))
+        idx = end
+    }
+    if (idx != raw.length) return null
+    return PendingPkceState(
+        clientId = values[0],
+        codeVerifier = values[1],
+        state = values[2],
+        redirectUri = values[3],
+    )
+}
+
 /**
  * Encrypted token vault using Jetpack DataStore + Android Keystore AES-256-GCM.
  * Excluded from Android cloud backup & D2D transfer via data_extraction_rules.xml.
@@ -106,6 +141,37 @@ class SecureTokenStore(context: Context) {
         }
     }
 
+    suspend fun savePendingPkce(state: PendingPkceState) {
+        val payload = encodePendingPkce(state)
+        try {
+            dataStore.edit { prefs -> prefs[KEY_PENDING_PKCE] = encrypt(payload) }
+        } catch (_: GeneralSecurityException) {
+            resetKeystoreAlias()
+            dataStore.edit { prefs -> prefs[KEY_PENDING_PKCE] = encrypt(payload) }
+        }
+    }
+
+    suspend fun loadPendingPkce(): PendingPkceState? {
+        val prefs = safeDataFlow.first()
+        val encoded = prefs[KEY_PENDING_PKCE] ?: return null
+        return try {
+            val decoded = decodePendingPkce(decrypt(encoded))
+            if (decoded == null) {
+                clearPendingPkce()
+            }
+            decoded
+        } catch (_: Throwable) {
+            suspendRunCatching { clearPendingPkce() }
+            null
+        }
+    }
+
+    suspend fun clearPendingPkce() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_PENDING_PKCE)
+        }
+    }
+
     suspend fun clearSession() {
         dataStore.edit { prefs ->
             prefs.remove(KEY_ACCESS_TOKEN)
@@ -113,6 +179,7 @@ class SecureTokenStore(context: Context) {
             prefs.remove(KEY_USER_ID)
             prefs.remove(KEY_LOGIN)
             prefs.remove(KEY_DISPLAY_NAME)
+            prefs.remove(KEY_PENDING_PKCE)
         }
     }
 
@@ -142,7 +209,7 @@ class SecureTokenStore(context: Context) {
     }
 
     private suspend fun clearAllCorrupted() {
-        runCatching { dataStore.edit { it.clear() } }
+        suspendRunCatching { dataStore.edit { it.clear() } }
         resetKeystoreAlias()
     }
 
@@ -207,5 +274,6 @@ class SecureTokenStore(context: Context) {
         private val KEY_USER_ID = stringPreferencesKey("enc_user_id")
         private val KEY_LOGIN = stringPreferencesKey("enc_login")
         private val KEY_DISPLAY_NAME = stringPreferencesKey("enc_display_name")
+        private val KEY_PENDING_PKCE = stringPreferencesKey("enc_pending_pkce")
     }
 }

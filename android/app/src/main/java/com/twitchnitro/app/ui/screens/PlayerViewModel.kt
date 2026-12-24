@@ -200,6 +200,9 @@ class PlayerViewModel(
                             masterPlaylistUrl = resolved.masterPlaylistUrl,
                             initialQuality = options.firstOrNull(),
                             availableQualities = options,
+                            displayName = _uiState.value.displayName,
+                            broadcasterId = broadcasterId,
+                            viewerCount = _uiState.value.viewerCount,
                         )
                     },
                     onFailure = { err ->

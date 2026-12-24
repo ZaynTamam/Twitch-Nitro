@@ -14,6 +14,7 @@ data class QualityOption(
 
 @Immutable
 data class PlayerPlaybackState(
+    val playerGeneration: Int = 0,
     val hasActiveMedia: Boolean = false,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
@@ -23,7 +24,10 @@ data class PlayerPlaybackState(
     val activeQualityId: String = AUTO_QUALITY_ID,
     val availableQualities: List<QualityOption> = emptyList(),
     val activeChannelLogin: String = "",
+    val activeDisplayName: String = "",
+    val activeBroadcasterId: String = "",
     val activeTitle: String = "",
+    val activeViewerCount: Long = 0L,
 ) {
     companion object {
         const val AUTO_QUALITY_ID = "auto"
@@ -43,6 +47,9 @@ interface VideoPlayerEngine {
         masterPlaylistUrl: String,
         initialQuality: QualityOption?,
         availableQualities: List<QualityOption> = emptyList(),
+        displayName: String = channelLogin,
+        broadcasterId: String = "",
+        viewerCount: Long = 0L,
     )
 
     fun selectQuality(option: QualityOption)

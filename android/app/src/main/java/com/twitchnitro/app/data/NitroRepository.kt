@@ -20,13 +20,6 @@ import uniffi.twitch_ffi.FfiResolvedStream
 import uniffi.twitch_ffi.NitroClient
 import uniffi.twitch_ffi.pingCore
 
-data class PendingPkceState(
-    val clientId: String,
-    val codeVerifier: String,
-    val state: String,
-    val redirectUri: String,
-)
-
 class NitroRepository(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tokenStore = SecureTokenStore(context.applicationContext)
@@ -57,24 +50,33 @@ class NitroRepository(context: Context) {
             val trimmed = clientId.trim()
             tokenStore.saveClientIdHint(trimmed)
             val request = client.createPkceAuthRequest(trimmed, OAUTH_REDIRECT_URI)
-            pendingPkce = PendingPkceState(
+            val nextPending = PendingPkceState(
                 clientId = trimmed,
                 codeVerifier = request.codeVerifier,
                 state = request.state,
                 redirectUri = request.redirectUri,
             )
+            pendingPkce = nextPending
+            tokenStore.savePendingPkce(nextPending)
             request
         }
 
+    suspend fun clearPendingPkce() = withContext(Dispatchers.IO) {
+        pendingPkce = null
+        tokenStore.clearPendingPkce()
+    }
+
     suspend fun completePkceCallback(code: String, returnedState: String): StoredCredentials =
         withContext(Dispatchers.IO) {
-            val pending = pendingPkce
-                ?: throw IllegalStateException("No pending OAuth PKCE sign-in request")
+            val pending = pendingPkce ?: tokenStore.loadPendingPkce()
+            pendingPkce = null
+            tokenStore.clearPendingPkce()
+            if (pending == null) {
+                throw IllegalStateException("No pending OAuth PKCE sign-in request")
+            }
             if (pending.state != returnedState) {
-                pendingPkce = null
                 throw IllegalStateException("OAuth state mismatch")
             }
-            pendingPkce = null
             val session = client.exchangePkceCode(
                 clientId = pending.clientId,
                 code = code,
@@ -171,7 +173,7 @@ class NitroRepository(context: Context) {
 
     private suspend fun tryRefresh(creds: StoredCredentials): StoredCredentials? {
         val refresh = creds.refreshToken ?: return null
-        return runCatching {
+        return suspendRunCatching {
             val newSession = client.refreshSession(creds.clientId, refresh)
             val updated = creds.copy(
                 accessToken = newSession.accessToken,

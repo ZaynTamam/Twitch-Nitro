@@ -10,9 +10,15 @@ import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
 import coil3.memory.MemoryCache
 import coil3.request.crossfade
+import com.twitchnitro.app.data.NitroRepository
 import okio.Path.Companion.toOkioPath
 
 class TwitchNitroApp : Application(), SingletonImageLoader.Factory {
+
+    val repository: NitroRepository by lazy {
+        NitroRepository(applicationContext)
+    }
+
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         return ImageLoader.Builder(context)
             .components {

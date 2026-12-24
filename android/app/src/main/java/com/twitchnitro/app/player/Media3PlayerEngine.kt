@@ -28,26 +28,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
         .setConnectTimeoutMs(10_000)
         .setReadTimeoutMs(15_000)
 
-    private val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
-        .setLoadControl(
-            DefaultLoadControl.Builder()
-                .setBufferDurationsMs(
-                    /* minBufferMs = */ 1_500,
-                    /* maxBufferMs = */ 8_000,
-                    /* bufferForPlaybackMs = */ 750,
-                    /* bufferForPlaybackAfterRebufferMs = */ 1_500,
-                )
-                .build(),
-        )
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build(),
-            /* handleAudioFocus = */ true,
-        )
-        .setHandleAudioBecomingNoisy(true)
-        .build()
+    private var exoPlayer: ExoPlayer? = null
 
     private val _state = MutableStateFlow(PlayerPlaybackState())
     override val state: StateFlow<PlayerPlaybackState> = _state.asStateFlow()
@@ -58,13 +39,19 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
+            val player = exoPlayer
+            if (playbackState == Player.STATE_IDLE && (player == null || player.mediaItemCount == 0)) {
+                resetMetadataToStopped()
+                PlaybackService.detachAndStopIfRunning(appContext)
+                return
+            }
             val active = (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY) &&
                 currentChannelLogin.isNotBlank()
             _state.update {
                 it.copy(
                     hasActiveMedia = active,
                     isBuffering = playbackState == Player.STATE_BUFFERING,
-                    isPlaying = exoPlayer.isPlaying,
+                    isPlaying = player?.isPlaying == true,
                     errorMessage = if (playbackState == Player.STATE_READY) null else it.errorMessage,
                 )
             }
@@ -86,8 +73,33 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
         }
     }
 
-    init {
-        exoPlayer.addListener(listener)
+    internal fun ensurePlayer(): ExoPlayer {
+        exoPlayer?.let { return it }
+        val created = ExoPlayer.Builder(appContext)
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        /* minBufferMs = */ 1_500,
+                        /* maxBufferMs = */ 8_000,
+                        /* bufferForPlaybackMs = */ 750,
+                        /* bufferForPlaybackAfterRebufferMs = */ 1_500,
+                    )
+                    .build(),
+            )
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                /* handleAudioFocus = */ true,
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+        created.volume = if (_state.value.isMuted) 0f else 1f
+        created.addListener(listener)
+        exoPlayer = created
+        _state.update { it.copy(playerGeneration = it.playerGeneration + 1) }
+        return created
     }
 
     override fun loadStream(
@@ -96,6 +108,9 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
         masterPlaylistUrl: String,
         initialQuality: QualityOption?,
         availableQualities: List<QualityOption>,
+        displayName: String,
+        broadcasterId: String,
+        viewerCount: Long,
     ) {
         currentChannelLogin = channelLogin
         currentTitle = title
@@ -108,7 +123,10 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
             it.copy(
                 hasActiveMedia = true,
                 activeChannelLogin = channelLogin,
+                activeDisplayName = displayName.ifBlank { channelLogin },
+                activeBroadcasterId = broadcasterId,
                 activeTitle = title,
+                activeViewerCount = viewerCount,
                 activeQualityId = targetId,
                 availableQualities = availableQualities,
                 isAudioOnly = initialQuality?.isAudioOnly == true,
@@ -138,6 +156,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
     }
 
     private fun prepareHls(url: String, channelLogin: String, title: String) {
+        val player = ensurePlayer()
         val mediaItem = MediaItem.Builder()
             .setUri(url)
             .setLiveConfiguration(
@@ -157,26 +176,28 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
             .setAllowChunklessPreparation(true)
             .createMediaSource(mediaItem)
 
-        exoPlayer.setMediaSource(hlsSource)
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+        player.setMediaSource(hlsSource)
+        player.prepare()
+        player.playWhenReady = true
     }
 
     override fun play() {
-        exoPlayer.playWhenReady = true
-        exoPlayer.play()
+        val player = exoPlayer ?: return
+        player.playWhenReady = true
+        player.play()
     }
 
     override fun pause() {
-        exoPlayer.pause()
+        exoPlayer?.pause()
     }
 
     override fun togglePlayPause() {
-        if (exoPlayer.isPlaying) pause() else play()
+        val player = exoPlayer ?: return
+        if (player.isPlaying) pause() else play()
     }
 
     override fun setMuted(muted: Boolean) {
-        exoPlayer.volume = if (muted) 0f else 1f
+        exoPlayer?.volume = if (muted) 0f else 1f
         _state.update { it.copy(isMuted = muted) }
     }
 
@@ -185,8 +206,44 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
     }
 
     override fun stop() {
-        exoPlayer.stop()
-        exoPlayer.clearMediaItems()
+        exoPlayer?.let { player ->
+            player.stop()
+            player.clearMediaItems()
+        }
+        resetMetadataToStopped()
+        PlaybackService.detachAndStopIfRunning(appContext)
+    }
+
+    override fun release() {
+        val player = exoPlayer
+        exoPlayer = null
+        if (player != null) {
+            player.removeListener(listener)
+            player.release()
+        }
+        currentChannelLogin = ""
+        currentTitle = ""
+        currentMasterUrl = ""
+        _state.update {
+            it.copy(
+                playerGeneration = it.playerGeneration + 1,
+                hasActiveMedia = false,
+                isPlaying = false,
+                isBuffering = false,
+                isAudioOnly = false,
+                activeQualityId = PlayerPlaybackState.AUTO_QUALITY_ID,
+                availableQualities = emptyList(),
+                activeChannelLogin = "",
+                activeDisplayName = "",
+                activeBroadcasterId = "",
+                activeTitle = "",
+                activeViewerCount = 0L,
+                errorMessage = null,
+            )
+        }
+    }
+
+    private fun resetMetadataToStopped() {
         currentChannelLogin = ""
         currentTitle = ""
         currentMasterUrl = ""
@@ -199,16 +256,14 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
                 activeQualityId = PlayerPlaybackState.AUTO_QUALITY_ID,
                 availableQualities = emptyList(),
                 activeChannelLogin = "",
+                activeDisplayName = "",
+                activeBroadcasterId = "",
                 activeTitle = "",
+                activeViewerCount = 0L,
                 errorMessage = null,
             )
         }
     }
 
-    override fun release() {
-        exoPlayer.removeListener(listener)
-        exoPlayer.release()
-    }
-
-    override fun media3Player(): Player = exoPlayer
+    override fun media3Player(): Player? = exoPlayer
 }

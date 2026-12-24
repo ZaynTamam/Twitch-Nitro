@@ -305,6 +305,9 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
         val error = uri.getQueryParameter("error")
         if (!error.isNullOrBlank()) {
             val desc = uri.getQueryParameter("error_description") ?: error
+            viewModelScope.launch {
+                suspendRunCatching { repo.clearPendingPkce() }
+            }
             _uiState.update {
                 it.copy(
                     loginFlow = it.loginFlow.copy(

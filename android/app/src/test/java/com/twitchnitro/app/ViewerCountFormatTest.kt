@@ -1,5 +1,8 @@
 package com.twitchnitro.app
 
+import com.twitchnitro.app.data.PendingPkceState
+import com.twitchnitro.app.data.decodePendingPkce
+import com.twitchnitro.app.data.encodePendingPkce
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.ui.components.formatViewerCount
@@ -11,6 +14,7 @@ import com.twitchnitro.app.ui.screens.formatQualityLabel
 import com.twitchnitro.app.ui.screens.mergeChatBuffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -121,5 +125,33 @@ class ViewerCountFormatTest {
         assertFalse(canAttachToEngine(errored, "caedrel"))
 
         assertFalse(canAttachToEngine(playing, "other_channel"))
+    }
+
+    @Test
+    fun pendingPkceEncodingRoundTripsSpecialCharsAndRejectsCorruptData() {
+        val original = PendingPkceState(
+            clientId = "cid:123:abc",
+            codeVerifier = "verifier_with_colons:and/slashes=123",
+            state = "st:ate-999",
+            redirectUri = "twitchnitro://auth/callback",
+        )
+        val encoded = encodePendingPkce(original)
+        assertEquals(original, decodePendingPkce(encoded))
+        assertNull(decodePendingPkce(""))
+        assertNull(decodePendingPkce("5:short"))
+        assertNull(decodePendingPkce("999:truncated"))
+        assertNull(decodePendingPkce(encoded + "extra"))
+    }
+
+    @Test
+    fun pushPlayerRoutePreventsDoubleTapStacking() {
+        val stack = mutableListOf<NitroRoute>(NitroRoute.Home)
+        val routeA = NitroRoute.Player("alpha", "Alpha", "1", "Stream A", 100L)
+        val routeB = NitroRoute.Player("beta", "Beta", "2", "Stream B", 200L)
+
+        assertTrue(pushPlayerRoute(stack, routeA))
+        assertFalse(pushPlayerRoute(stack, routeA))
+        assertFalse(pushPlayerRoute(stack, routeB))
+        assertEquals(listOf(NitroRoute.Home, routeA), stack)
     }
 }

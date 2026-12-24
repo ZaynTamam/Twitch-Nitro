@@ -61,7 +61,8 @@ sealed interface NitroRoute {
 
 class MainActivity : ComponentActivity() {
 
-    private val repo by lazy { NitroRepository(applicationContext) }
+    private val repo: NitroRepository
+        get() = (application as TwitchNitroApp).repository
     private val playerEngine by lazy { PlayerEngineRegistry.getOrCreate(applicationContext) }
     private var isInPipState by mutableStateOf(false)
     private var isWatchingStream by mutableStateOf(false)
@@ -79,7 +80,6 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         handleAuthIntent(intent)
-        bindBackgroundPlaybackSession()
 
         setContent {
             NitroTheme {
@@ -89,6 +89,8 @@ class MainActivity : ComponentActivity() {
                     isInPipMode = isInPipState,
                     pendingAuthCallbackUri = pendingAuthCallbackUri,
                     onConsumeAuthCallback = { pendingAuthCallbackUri = null },
+                    onEnsureBackgroundSession = ::ensureBackgroundPlaybackSession,
+                    onReleaseBackgroundSession = ::releaseBackgroundPlaybackSession,
                     onWatchingChanged = { watching ->
                         isWatchingStream = watching
                         updateAutoPip(watching)
@@ -106,19 +108,30 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleAuthIntent(intent)
     }
 
     private fun handleAuthIntent(intent: Intent?) {
-        val data = intent?.data ?: return
+        if (intent == null) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        val data = intent.data ?: return
         if (data.scheme == "twitchnitro" && data.host == "auth") {
             pendingAuthCallbackUri = data
+            intent.data = null
+            setIntent(intent)
         }
     }
 
-    private fun bindBackgroundPlaybackSession() {
-        val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
-        mediaControllerFuture = MediaController.Builder(this, token).buildAsync()
+    private fun ensureBackgroundPlaybackSession() {
+        if (mediaControllerFuture != null) return
+        val token = SessionToken(applicationContext, ComponentName(applicationContext, PlaybackService::class.java))
+        mediaControllerFuture = MediaController.Builder(applicationContext, token).buildAsync()
+    }
+
+    private fun releaseBackgroundPlaybackSession() {
+        mediaControllerFuture?.let { MediaController.releaseFuture(it) }
+        mediaControllerFuture = null
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -199,13 +212,22 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        mediaControllerFuture?.let { MediaController.releaseFuture(it) }
-        mediaControllerFuture = null
+        releaseBackgroundPlaybackSession()
         if (isFinishing) {
-            PlayerEngineRegistry.release()
+            val playback = playerEngine.state.value
+            if (!playback.isPlaying && !playback.isBuffering) {
+                PlaybackService.detachAndStopIfRunning(this)
+                PlayerEngineRegistry.release()
+            }
         }
         super.onDestroy()
     }
+}
+
+internal fun pushPlayerRoute(backStack: MutableList<NitroRoute>, route: NitroRoute.Player): Boolean {
+    if (backStack.lastOrNull() is NitroRoute.Player) return false
+    backStack.add(route)
+    return true
 }
 
 @Composable
@@ -215,6 +237,8 @@ private fun TwitchNitroRoot(
     isInPipMode: Boolean,
     pendingAuthCallbackUri: Uri?,
     onConsumeAuthCallback: () -> Unit,
+    onEnsureBackgroundSession: () -> Unit,
+    onReleaseBackgroundSession: () -> Unit,
     onWatchingChanged: (Boolean) -> Unit,
     onToggleOrientation: () -> Unit,
     onResetOrientation: () -> Unit,
@@ -226,6 +250,14 @@ private fun TwitchNitroRoot(
     val homeVm: HomeViewModel = viewModel(factory = remember(repo) { HomeViewModel.Factory(repo) })
     val homeState by homeVm.uiState.collectAsStateWithLifecycle()
     val playbackState by playerEngine.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(playbackState.hasActiveMedia) {
+        if (playbackState.hasActiveMedia) {
+            onEnsureBackgroundSession()
+        } else {
+            onReleaseBackgroundSession()
+        }
+    }
 
     LaunchedEffect(pendingAuthCallbackUri) {
         val uri = pendingAuthCallbackUri ?: return@LaunchedEffect
@@ -265,19 +297,33 @@ private fun TwitchNitroRoot(
                     onAuthorizeUrlLaunched = homeVm::onAuthorizeUrlLaunched,
                     onSignOut = homeVm::signOut,
                     onExpandMiniPlayer = {
-                        lastPlayedRoute?.let { route ->
-                            backStack.add(route)
+                        val route = lastPlayedRoute?.takeIf {
+                            it.login.equals(playbackState.activeChannelLogin, ignoreCase = true)
+                        } ?: playbackState.activeChannelLogin.takeIf { it.isNotBlank() }?.let { login ->
+                            NitroRoute.Player(
+                                login = login,
+                                displayName = playbackState.activeDisplayName.ifBlank { login },
+                                broadcasterId = playbackState.activeBroadcasterId,
+                                title = playbackState.activeTitle,
+                                viewerCount = playbackState.activeViewerCount,
+                            )
+                        }
+                        if (route != null) {
+                            lastPlayedRoute = route
+                            pushPlayerRoute(backStack, route)
                         }
                     },
                     onToggleMiniPlayPause = playerEngine::togglePlayPause,
                     onCloseMiniPlayer = {
+                        onReleaseBackgroundSession()
                         playerEngine.stop()
                         lastPlayedRoute = null
                     },
                     onOpenChannel = { login, displayName, broadcasterId, title, viewerCount ->
                         val route = NitroRoute.Player(login, displayName, broadcasterId, title, viewerCount)
-                        lastPlayedRoute = route
-                        backStack.add(route)
+                        if (pushPlayerRoute(backStack, route)) {
+                            lastPlayedRoute = route
+                        }
                     },
                 )
             }
