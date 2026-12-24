@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!--
+      All foreground artwork is strictly centered inside the 66dp safe-zone circle
+      (center 54,54; radius <= 32.6dp) so neither circular nor HyperOS squircle masks clip it.
+    -->
+
+    <!-- Bold 3D black extruded shadow & outer frame (down-left extrusion) -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M39.5,29.5 L72.5,29.5 L72.5,54.5 L63.5,63.5 L55.0,63.5 L42.0,76.5 L42.0,68.5 L31.5,68.5 L31.5,37.5 Z" />
+
+    <!-- Crisp white speech-bubble face -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M42.8,32.8 L69.2,32.8 L69.2,52.8 L62.4,59.6 L55.8,59.6 L49.6,65.8 L49.6,59.6 L42.8,59.6 Z" />
+
+    <!-- Two vertical black eyes -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M52.2,39.4 L55.5,39.4 L55.5,50.2 L52.2,50.2 Z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M60.5,39.4 L63.8,39.4 L63.8,50.2 L60.5,50.2 Z" />
+
+    <!-- Subtle drop shadow behind orange lightning badge -->
+    <path
+        android:fillColor="#55000000"
+        android:pathData="M71.8,64.2 A8.2,8.2 0 1,0 71.8,80.6 A8.2,8.2 0 1,0 71.8,64.2 Z" />
+
+    <!-- Vibrant orange circular badge (center 71.0, 71.0; radius 8.2 -> max dist 32.2dp <= 33dp) -->
+    <path android:pathData="M71.0,62.8 A8.2,8.2 0 1,0 71.0,79.2 A8.2,8.2 0 1,0 71.0,62.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="65.0"
+                android:startY="64.0"
+                android:endX="77.0"
+                android:endY="78.0">
+                <item android:offset="0.0" android:color="#FF8C1A" />
+                <item android:offset="0.45" android:color="#FE6601" />
+                <item android:offset="1.0" android:color="#EC4000" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle top-left rim sheen on orange badge -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeWidth="0.65"
+        android:pathData="M64.2,68.0 A7.8,7.8 0 0,1 74.6,64.0">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="64.2"
+                android:startY="64.0"
+                android:endX="74.6"
+                android:endY="68.0">
+                <item android:offset="0.0" android:color="#88FFB35C" />
+                <item android:offset="1.0" android:color="#22FFB35C" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp white lightning bolt centered inside orange badge -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M72.4,65.3 L67.0,71.7 L70.7,71.7 L69.5,76.7 L75.0,70.2 L71.3,70.2 Z" />
+</vector>
