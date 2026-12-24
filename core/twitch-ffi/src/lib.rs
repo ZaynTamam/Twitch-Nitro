@@ -1,0 +1,624 @@
+//! Thin UniFFI 0.33 bridge exposing `twitch-core` to Kotlin/Android.
+
+use std::sync::Arc;
+use std::time::Duration;
+use twitch_core::error::CoreError;
+use twitch_core::irc::{ChatAuth, ChatSessionHandle};
+use twitch_core::models::{
+    AuthSession, AuthUser, ChannelSearchItem, ChatBadge, ChatConnectionState, ChatEvent,
+    ChatMessage, ChatSegment, DeviceCodeChallenge, EmoteProvider, LiveChannel, PkceAuthRequest,
+    ResolvedStream, StreamVariant,
+};
+use twitch_core::TwitchCore;
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum FfiError {
+    #[error("Network error: {msg}")]
+    Network { msg: String },
+    #[error("HTTP {status}: {msg}")]
+    HttpStatus { status: u16, msg: String },
+    #[error("Decode error: {msg}")]
+    Decode { msg: String },
+    #[error("Authorization pending")]
+    AuthPending,
+    #[error("Polling too fast")]
+    AuthSlowDown,
+    #[error("Device code expired")]
+    AuthExpired,
+    #[error("Authorization denied")]
+    AuthDenied,
+    #[error("Authentication required: {msg}")]
+    Unauthorized { msg: String },
+    #[error("Channel '{channel}' is offline")]
+    ChannelOffline { channel: String },
+    #[error("Stream unavailable: {msg}")]
+    StreamUnavailable { msg: String },
+    #[error("Chat error: {msg}")]
+    Irc { msg: String },
+    #[error("Invalid input: {msg}")]
+    InvalidInput { msg: String },
+}
+
+impl From<CoreError> for FfiError {
+    fn from(err: CoreError) -> Self {
+        match err {
+            CoreError::Network(msg) => Self::Network { msg },
+            CoreError::HttpStatus { status, message } => Self::HttpStatus {
+                status,
+                msg: message,
+            },
+            CoreError::Decode(msg) => Self::Decode { msg },
+            CoreError::AuthPending => Self::AuthPending,
+            CoreError::AuthSlowDown => Self::AuthSlowDown,
+            CoreError::AuthExpired => Self::AuthExpired,
+            CoreError::AuthDenied => Self::AuthDenied,
+            CoreError::Unauthorized(msg) => Self::Unauthorized { msg },
+            CoreError::ChannelOffline(channel) => Self::ChannelOffline { channel },
+            CoreError::StreamUnavailable(msg) => Self::StreamUnavailable { msg },
+            CoreError::Irc(msg) => Self::Irc { msg },
+            CoreError::InvalidInput(msg) => Self::InvalidInput { msg },
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CoreHealth {
+    pub message: String,
+    pub core_version: String,
+    pub bridge_ready: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiPkceAuthRequest {
+    pub authorize_url: String,
+    pub code_verifier: String,
+    pub code_challenge: String,
+    pub state: String,
+    pub redirect_uri: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiDeviceCodeChallenge {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in_secs: u64,
+    pub interval_secs: u64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiAuthSession {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_in_secs: u64,
+    pub scopes: Vec<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiAuthUser {
+    pub id: String,
+    pub login: String,
+    pub display_name: String,
+    pub profile_image_url: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiLiveChannel {
+    pub broadcaster_id: String,
+    pub broadcaster_login: String,
+    pub broadcaster_name: String,
+    pub title: String,
+    pub game_name: String,
+    pub viewer_count: u64,
+    pub thumbnail_url: String,
+    pub avatar_url: String,
+    pub started_at: String,
+    pub is_mature: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiChannelSearchItem {
+    pub broadcaster_id: String,
+    pub broadcaster_login: String,
+    pub broadcaster_name: String,
+    pub game_name: String,
+    pub title: String,
+    pub is_live: bool,
+    pub thumbnail_url: String,
+    pub viewer_count: u64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiStreamVariant {
+    pub name: String,
+    pub bandwidth: u64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+    pub url: String,
+    pub is_audio_only: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiResolvedStream {
+    pub channel_login: String,
+    pub master_playlist_url: String,
+    pub variants: Vec<FfiStreamVariant>,
+    pub resolver_name: String,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum FfiEmoteProvider {
+    Twitch,
+    SevenTv,
+    Bttv,
+    Ffz,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiChatBadge {
+    pub set_id: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum FfiChatSegment {
+    Text {
+        text: String,
+    },
+    Emote {
+        code: String,
+        url: String,
+        is_animated: bool,
+        provider: FfiEmoteProvider,
+    },
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiChatMessage {
+    pub id: String,
+    pub channel: String,
+    pub user_id: String,
+    pub login: String,
+    pub display_name: String,
+    pub color_hex: Option<String>,
+    pub badges: Vec<FfiChatBadge>,
+    pub segments: Vec<FfiChatSegment>,
+    pub raw_text: String,
+    pub timestamp_ms: u64,
+    pub is_action: bool,
+    pub is_system: bool,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum FfiChatConnectionState {
+    Connecting,
+    Connected,
+    Reconnecting,
+    Disconnected,
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum FfiChatEvent {
+    Message { message: FfiChatMessage },
+    HistoryRefresh { messages: Vec<FfiChatMessage> },
+    StateChanged { state: FfiChatConnectionState },
+    Notice { text: String },
+}
+
+#[uniffi::export]
+pub fn ping_core(caller: String) -> CoreHealth {
+    CoreHealth {
+        message: twitch_core::core_ping(&caller),
+        core_version: env!("CARGO_PKG_VERSION").to_string(),
+        bridge_ready: true,
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct NitroClient {
+    core: TwitchCore,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl NitroClient {
+    #[uniffi::constructor]
+    pub fn new() -> Result<Arc<Self>, FfiError> {
+        let core = TwitchCore::new()?;
+        Ok(Arc::new(Self { core }))
+    }
+
+    pub fn create_pkce_auth_request(
+        &self,
+        client_id: String,
+        redirect_uri: String,
+    ) -> Result<FfiPkceAuthRequest, FfiError> {
+        Ok(self
+            .core
+            .create_pkce_auth_request(&client_id, &redirect_uri)?
+            .into())
+    }
+
+    pub async fn exchange_pkce_code(
+        &self,
+        client_id: String,
+        code: String,
+        code_verifier: String,
+        redirect_uri: String,
+    ) -> Result<FfiAuthSession, FfiError> {
+        Ok(self
+            .core
+            .exchange_pkce_code(&client_id, &code, &code_verifier, &redirect_uri)
+            .await?
+            .into())
+    }
+
+    pub async fn start_device_login(
+        &self,
+        client_id: String,
+    ) -> Result<FfiDeviceCodeChallenge, FfiError> {
+        Ok(self.core.start_device_login(&client_id).await?.into())
+    }
+
+    pub async fn poll_device_login(
+        &self,
+        client_id: String,
+        device_code: String,
+    ) -> Result<FfiAuthSession, FfiError> {
+        Ok(self
+            .core
+            .poll_device_login(&client_id, &device_code)
+            .await?
+            .into())
+    }
+
+    pub async fn refresh_session(
+        &self,
+        client_id: String,
+        refresh_token: String,
+    ) -> Result<FfiAuthSession, FfiError> {
+        Ok(self
+            .core
+            .refresh_session(&client_id, &refresh_token)
+            .await?
+            .into())
+    }
+
+    pub async fn get_current_user(
+        &self,
+        client_id: String,
+        access_token: String,
+    ) -> Result<FfiAuthUser, FfiError> {
+        Ok(self
+            .core
+            .get_current_user(&client_id, &access_token)
+            .await?
+            .into())
+    }
+
+    pub async fn get_followed_live(
+        &self,
+        client_id: String,
+        access_token: String,
+        user_id: String,
+    ) -> Result<Vec<FfiLiveChannel>, FfiError> {
+        let list = self
+            .core
+            .get_followed_live(&client_id, &access_token, &user_id)
+            .await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn get_public_top_streams(&self, limit: u32) -> Result<Vec<FfiLiveChannel>, FfiError> {
+        let list = self.core.get_public_top_streams(limit).await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn search_channels(
+        &self,
+        query: String,
+        client_id: Option<String>,
+        access_token: Option<String>,
+        live_only: bool,
+    ) -> Result<Vec<FfiChannelSearchItem>, FfiError> {
+        let list = self
+            .core
+            .search_channels(
+                &query,
+                client_id.as_deref(),
+                access_token.as_deref(),
+                live_only,
+            )
+            .await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn resolve_stream(
+        &self,
+        channel_login: String,
+        oauth_token: Option<String>,
+    ) -> Result<FfiResolvedStream, FfiError> {
+        Ok(self
+            .core
+            .resolve_stream(&channel_login, oauth_token.as_deref())
+            .await?
+            .into())
+    }
+
+    pub async fn join_chat(
+        &self,
+        channel_login: String,
+        broadcaster_id: Option<String>,
+        login: Option<String>,
+        access_token: Option<String>,
+    ) -> Arc<FfiChatSession> {
+        let auth = match (login, access_token) {
+            (Some(l), Some(t)) if !l.trim().is_empty() && !t.trim().is_empty() => {
+                Some(ChatAuth {
+                    login: l,
+                    access_token: t,
+                })
+            }
+            _ => None,
+        };
+        let handle = self.core.join_chat(channel_login, broadcaster_id, auth);
+        Arc::new(FfiChatSession { handle })
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct FfiChatSession {
+    handle: ChatSessionHandle,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl FfiChatSession {
+    pub fn channel(&self) -> String {
+        self.handle.channel().to_string()
+    }
+
+    pub fn can_send(&self) -> bool {
+        self.handle.can_send()
+    }
+
+    pub async fn next_batch(&self, max_wait_ms: u32, max_items: u32) -> Vec<FfiChatEvent> {
+        let events = self
+            .handle
+            .next_batch(
+                Duration::from_millis(u64::from(max_wait_ms.clamp(25, 2000))),
+                max_items as usize,
+            )
+            .await;
+        events.into_iter().map(Into::into).collect()
+    }
+
+    pub async fn history_snapshot(&self) -> Vec<FfiChatMessage> {
+        self.handle
+            .history_snapshot()
+            .await
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    pub async fn send_message(&self, text: String) -> Result<(), FfiError> {
+        self.handle.send_message(&text).await?;
+        Ok(())
+    }
+
+    pub async fn disconnect(&self) {
+        self.handle.close().await;
+    }
+}
+
+// --- Conversions ---
+
+impl From<PkceAuthRequest> for FfiPkceAuthRequest {
+    fn from(v: PkceAuthRequest) -> Self {
+        Self {
+            authorize_url: v.authorize_url,
+            code_verifier: v.code_verifier,
+            code_challenge: v.code_challenge,
+            state: v.state,
+            redirect_uri: v.redirect_uri,
+        }
+    }
+}
+
+impl From<DeviceCodeChallenge> for FfiDeviceCodeChallenge {
+    fn from(v: DeviceCodeChallenge) -> Self {
+        Self {
+            device_code: v.device_code,
+            user_code: v.user_code,
+            verification_uri: v.verification_uri,
+            expires_in_secs: v.expires_in_secs,
+            interval_secs: v.interval_secs,
+        }
+    }
+}
+
+impl From<AuthSession> for FfiAuthSession {
+    fn from(v: AuthSession) -> Self {
+        Self {
+            access_token: v.access_token,
+            refresh_token: v.refresh_token,
+            expires_in_secs: v.expires_in_secs,
+            scopes: v.scopes,
+        }
+    }
+}
+
+impl From<AuthUser> for FfiAuthUser {
+    fn from(v: AuthUser) -> Self {
+        Self {
+            id: v.id,
+            login: v.login,
+            display_name: v.display_name,
+            profile_image_url: v.profile_image_url,
+        }
+    }
+}
+
+impl From<LiveChannel> for FfiLiveChannel {
+    fn from(v: LiveChannel) -> Self {
+        Self {
+            broadcaster_id: v.broadcaster_id,
+            broadcaster_login: v.broadcaster_login,
+            broadcaster_name: v.broadcaster_name,
+            title: v.title,
+            game_name: v.game_name,
+            viewer_count: v.viewer_count,
+            thumbnail_url: v.thumbnail_url,
+            avatar_url: v.avatar_url,
+            started_at: v.started_at,
+            is_mature: v.is_mature,
+        }
+    }
+}
+
+impl From<ChannelSearchItem> for FfiChannelSearchItem {
+    fn from(v: ChannelSearchItem) -> Self {
+        Self {
+            broadcaster_id: v.broadcaster_id,
+            broadcaster_login: v.broadcaster_login,
+            broadcaster_name: v.broadcaster_name,
+            game_name: v.game_name,
+            title: v.title,
+            is_live: v.is_live,
+            thumbnail_url: v.thumbnail_url,
+            viewer_count: v.viewer_count,
+        }
+    }
+}
+
+impl From<StreamVariant> for FfiStreamVariant {
+    fn from(v: StreamVariant) -> Self {
+        Self {
+            name: v.name,
+            bandwidth: v.bandwidth,
+            width: v.width,
+            height: v.height,
+            fps: v.fps,
+            url: v.url,
+            is_audio_only: v.is_audio_only,
+        }
+    }
+}
+
+impl From<ResolvedStream> for FfiResolvedStream {
+    fn from(v: ResolvedStream) -> Self {
+        Self {
+            channel_login: v.channel_login,
+            master_playlist_url: v.master_playlist_url,
+            variants: v.variants.into_iter().map(Into::into).collect(),
+            resolver_name: v.resolver_name,
+        }
+    }
+}
+
+impl From<EmoteProvider> for FfiEmoteProvider {
+    fn from(v: EmoteProvider) -> Self {
+        match v {
+            EmoteProvider::Twitch => Self::Twitch,
+            EmoteProvider::SevenTv => Self::SevenTv,
+            EmoteProvider::Bttv => Self::Bttv,
+            EmoteProvider::Ffz => Self::Ffz,
+        }
+    }
+}
+
+impl From<ChatBadge> for FfiChatBadge {
+    fn from(v: ChatBadge) -> Self {
+        Self {
+            set_id: v.set_id,
+            version: v.version,
+        }
+    }
+}
+
+impl From<ChatSegment> for FfiChatSegment {
+    fn from(v: ChatSegment) -> Self {
+        match v {
+            ChatSegment::Text { text } => Self::Text { text },
+            ChatSegment::Emote {
+                code,
+                url,
+                is_animated,
+                provider,
+            } => Self::Emote {
+                code,
+                url,
+                is_animated,
+                provider: provider.into(),
+            },
+        }
+    }
+}
+
+impl From<ChatMessage> for FfiChatMessage {
+    fn from(v: ChatMessage) -> Self {
+        Self {
+            id: v.id,
+            channel: v.channel,
+            user_id: v.user_id,
+            login: v.login,
+            display_name: v.display_name,
+            color_hex: v.color_hex,
+            badges: v.badges.into_iter().map(Into::into).collect(),
+            segments: v.segments.into_iter().map(Into::into).collect(),
+            raw_text: v.raw_text,
+            timestamp_ms: v.timestamp_ms,
+            is_action: v.is_action,
+            is_system: v.is_system,
+        }
+    }
+}
+
+impl From<ChatConnectionState> for FfiChatConnectionState {
+    fn from(v: ChatConnectionState) -> Self {
+        match v {
+            ChatConnectionState::Connecting => Self::Connecting,
+            ChatConnectionState::Connected => Self::Connected,
+            ChatConnectionState::Reconnecting => Self::Reconnecting,
+            ChatConnectionState::Disconnected => Self::Disconnected,
+        }
+    }
+}
+
+impl From<ChatEvent> for FfiChatEvent {
+    fn from(v: ChatEvent) -> Self {
+        match v {
+            ChatEvent::Message(message) => Self::Message {
+                message: (*message).into(),
+            },
+            ChatEvent::HistoryRefresh(messages) => Self::HistoryRefresh {
+                messages: messages.into_iter().map(Into::into).collect(),
+            },
+            ChatEvent::StateChanged(state) => Self::StateChanged {
+                state: state.into(),
+            },
+            ChatEvent::Notice(text) => Self::Notice { text },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ping_core_returns_ready_health() {
+        let health = ping_core("unit-test".to_string());
+        assert!(health.bridge_ready);
+        assert!(health.message.contains("unit-test"));
+    }
+
+    #[test]
+    fn nitro_client_constructs_cleanly() {
+        let client = NitroClient::new();
+        assert!(client.is_ok());
+    }
+}

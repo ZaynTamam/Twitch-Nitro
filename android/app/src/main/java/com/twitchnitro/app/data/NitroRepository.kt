@@ -1,0 +1,189 @@
+package com.twitchnitro.app.data
+
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.twitch_ffi.CoreHealth
+import uniffi.twitch_ffi.FfiAuthSession
+import uniffi.twitch_ffi.FfiChannelSearchItem
+import uniffi.twitch_ffi.FfiChatSession
+import uniffi.twitch_ffi.FfiException
+import uniffi.twitch_ffi.FfiLiveChannel
+import uniffi.twitch_ffi.FfiPkceAuthRequest
+import uniffi.twitch_ffi.FfiResolvedStream
+import uniffi.twitch_ffi.NitroClient
+import uniffi.twitch_ffi.pingCore
+
+data class PendingPkceState(
+    val clientId: String,
+    val codeVerifier: String,
+    val state: String,
+    val redirectUri: String,
+)
+
+class NitroRepository(context: Context) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tokenStore = SecureTokenStore(context.applicationContext)
+    private val client: NitroClient by lazy { NitroClient() }
+
+    private val _credentials = MutableStateFlow<StoredCredentials?>(null)
+    val credentials: StateFlow<StoredCredentials?> = _credentials.asStateFlow()
+
+    @Volatile
+    private var pendingPkce: PendingPkceState? = null
+
+    init {
+        scope.launch {
+            tokenStore.credentialsFlow.collect { creds ->
+                _credentials.value = creds
+            }
+        }
+    }
+
+    fun pingBridge(): CoreHealth = pingCore("android-compose")
+
+    suspend fun loadSavedClientId(): String = withContext(Dispatchers.IO) {
+        _credentials.value?.clientId ?: tokenStore.loadClientIdHint()
+    }
+
+    suspend fun createPkceSignIn(clientId: String): FfiPkceAuthRequest =
+        withContext(Dispatchers.IO) {
+            val trimmed = clientId.trim()
+            tokenStore.saveClientIdHint(trimmed)
+            val request = client.createPkceAuthRequest(trimmed, OAUTH_REDIRECT_URI)
+            pendingPkce = PendingPkceState(
+                clientId = trimmed,
+                codeVerifier = request.codeVerifier,
+                state = request.state,
+                redirectUri = request.redirectUri,
+            )
+            request
+        }
+
+    suspend fun completePkceCallback(code: String, returnedState: String): StoredCredentials =
+        withContext(Dispatchers.IO) {
+            val pending = pendingPkce
+                ?: throw IllegalStateException("No pending OAuth PKCE sign-in request")
+            if (pending.state != returnedState) {
+                pendingPkce = null
+                throw IllegalStateException("OAuth state mismatch")
+            }
+            pendingPkce = null
+            val session = client.exchangePkceCode(
+                clientId = pending.clientId,
+                code = code,
+                codeVerifier = pending.codeVerifier,
+                redirectUri = pending.redirectUri,
+            )
+            finalizeSignIn(pending.clientId, session)
+        }
+
+    private suspend fun finalizeSignIn(clientId: String, session: FfiAuthSession): StoredCredentials {
+        val user = client.getCurrentUser(clientId, session.accessToken)
+        val creds = StoredCredentials(
+            clientId = clientId,
+            accessToken = session.accessToken,
+            refreshToken = session.refreshToken,
+            userId = user.id,
+            login = user.login,
+            displayName = user.displayName,
+        )
+        tokenStore.saveCredentials(creds)
+        _credentials.value = creds
+        return creds
+    }
+
+    suspend fun signOut() = withContext(Dispatchers.IO) {
+        pendingPkce = null
+        tokenStore.clearSession()
+        _credentials.value = null
+    }
+
+    suspend fun fetchFollowedLive(): List<FfiLiveChannel> = withContext(Dispatchers.IO) {
+        val creds = _credentials.value ?: tokenStore.loadCredentials() ?: return@withContext emptyList()
+        try {
+            client.getFollowedLive(creds.clientId, creds.accessToken, creds.userId)
+        } catch (_: FfiException.Unauthorized) {
+            val refreshed = tryRefresh(creds) ?: throw FfiException.Unauthorized("Session expired")
+            client.getFollowedLive(refreshed.clientId, refreshed.accessToken, refreshed.userId)
+        }
+    }
+
+    suspend fun fetchPublicTopStreams(limit: UInt = 30u): List<FfiLiveChannel> =
+        withContext(Dispatchers.IO) {
+            client.getPublicTopStreams(limit)
+        }
+
+    suspend fun searchChannels(query: String, liveOnly: Boolean = false): List<FfiChannelSearchItem> =
+        withContext(Dispatchers.IO) {
+            val creds = _credentials.value
+            if (creds != null) {
+                try {
+                    return@withContext client.searchChannels(
+                        query = query,
+                        clientId = creds.clientId,
+                        accessToken = creds.accessToken,
+                        liveOnly = liveOnly,
+                    )
+                } catch (_: FfiException.Unauthorized) {
+                    val refreshed = tryRefresh(creds)
+                    if (refreshed != null) {
+                        return@withContext client.searchChannels(
+                            query = query,
+                            clientId = refreshed.clientId,
+                            accessToken = refreshed.accessToken,
+                            liveOnly = liveOnly,
+                        )
+                    }
+                    // Fall back to public directory search if refresh is unavailable.
+                }
+            }
+            client.searchChannels(
+                query = query,
+                clientId = null,
+                accessToken = null,
+                liveOnly = liveOnly,
+            )
+        }
+
+    suspend fun resolveStream(channelLogin: String): FfiResolvedStream =
+        withContext(Dispatchers.IO) {
+            // Never pass third-party app OAuth tokens to public web GQL resolver (BUG-02).
+            client.resolveStream(channelLogin, null)
+        }
+
+    suspend fun joinChat(channelLogin: String, broadcasterId: String?): FfiChatSession =
+        withContext(Dispatchers.IO) {
+            val creds = _credentials.value
+            client.joinChat(
+                channelLogin = channelLogin,
+                broadcasterId = broadcasterId,
+                login = creds?.login,
+                accessToken = creds?.accessToken,
+            )
+        }
+
+    private suspend fun tryRefresh(creds: StoredCredentials): StoredCredentials? {
+        val refresh = creds.refreshToken ?: return null
+        return runCatching {
+            val newSession = client.refreshSession(creds.clientId, refresh)
+            val updated = creds.copy(
+                accessToken = newSession.accessToken,
+                refreshToken = newSession.refreshToken ?: refresh,
+            )
+            tokenStore.saveCredentials(updated)
+            _credentials.value = updated
+            updated
+        }.getOrNull()
+    }
+
+    companion object {
+        const val OAUTH_REDIRECT_URI = "twitchnitro://auth/callback"
+    }
+}

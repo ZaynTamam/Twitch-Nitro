@@ -1,0 +1,24 @@
+[package]
+name = "twitch-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib"]
+name = "twitch_ffi"
+
+[features]
+default = []
+bindgen-cli = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[dependencies]
+twitch-core = { path = "../twitch-core" }
+uniffi.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

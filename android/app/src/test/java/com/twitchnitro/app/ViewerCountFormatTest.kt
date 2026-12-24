@@ -1,0 +1,81 @@
+package com.twitchnitro.app
+
+import com.twitchnitro.app.ui.components.formatViewerCount
+import com.twitchnitro.app.ui.screens.ChatMergeOp
+import com.twitchnitro.app.ui.screens.ChatMessageUi
+import com.twitchnitro.app.ui.screens.ChatSegmentUi
+import com.twitchnitro.app.ui.screens.formatQualityLabel
+import com.twitchnitro.app.ui.screens.mergeChatBuffer
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class ViewerCountFormatTest {
+    private fun msg(id: String, text: String = id, isEmote: Boolean = false): ChatMessageUi =
+        ChatMessageUi(
+            id = id,
+            displayName = "user",
+            colorHex = null,
+            badges = emptyList(),
+            segments = if (isEmote) {
+                listOf(ChatSegmentUi.Emote(text, "https://example.invalid/$text.webp", false))
+            } else {
+                listOf(ChatSegmentUi.Text(text))
+            },
+            isAction = false,
+            isSystem = false,
+        )
+
+    @Test
+    fun formatsSmallAndLargeViewerCounts() {
+        assertEquals("0", formatViewerCount(0))
+        assertEquals("420", formatViewerCount(420))
+        assertEquals("1,250", formatViewerCount(1_250))
+        assertEquals("14.5K", formatViewerCount(14_500))
+        assertEquals("1.2M", formatViewerCount(1_200_000))
+    }
+
+    @Test
+    fun formatsStreamQualityLabelsForUi() {
+        assertEquals("Audio only", formatQualityLabel("audio_only", true))
+        assertEquals("Audio only", formatQualityLabel("audio_only", false))
+        assertEquals("1080p60 (Source)", formatQualityLabel("1080p60 (source)", false))
+        assertEquals("720p60", formatQualityLabel("720p60", false))
+    }
+
+    @Test
+    fun mergeChatBufferDeduplicatesRefreshAndMessagesInOrder() {
+        val initial = listOf(msg("1", "hi"), msg("2", "KEKW"), msg("3", "late"))
+        val merged = mergeChatBuffer(
+            current = initial,
+            ops = listOf(
+                ChatMergeOp.Refresh(
+                    listOf(
+                        msg("1", "hi"),
+                        msg("2", "KEKW", isEmote = true),
+                    ),
+                ),
+                ChatMergeOp.Append(msg("2", "KEKW")),
+                ChatMergeOp.Append(msg("4", "next")),
+            ),
+            maxMessages = 400,
+        )
+
+        assertEquals(listOf("1", "2", "3", "4"), merged.map { it.id })
+        assertEquals(1, merged[1].segments.count { it is ChatSegmentUi.Emote })
+    }
+
+    @Test
+    fun mergeChatBufferEnforcesMaxCapacityAndEvictsOldest() {
+        val initial = listOf(msg("1"), msg("2"), msg("3"))
+        val merged = mergeChatBuffer(
+            current = initial,
+            ops = listOf(
+                ChatMergeOp.Append(msg("4")),
+                ChatMergeOp.Append(msg("5")),
+            ),
+            maxMessages = 3,
+        )
+
+        assertEquals(listOf("3", "4", "5"), merged.map { it.id })
+    }
+}
