@@ -13,9 +13,15 @@ import android.os.Bundle
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -23,7 +29,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -40,11 +48,18 @@ import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.player.PlaybackService
 import com.twitchnitro.app.player.PlayerEngineRegistry
 import com.twitchnitro.app.player.VideoPlayerEngine
+import com.twitchnitro.app.ui.components.MainNavTab
+import com.twitchnitro.app.ui.components.NitroBottomNavBar
+import com.twitchnitro.app.ui.screens.BrowseScreen
+import com.twitchnitro.app.ui.screens.FeedTab
 import com.twitchnitro.app.ui.screens.HomeScreen
 import com.twitchnitro.app.ui.screens.HomeViewModel
 import com.twitchnitro.app.ui.screens.LoginSheet
+import com.twitchnitro.app.ui.screens.MiniPlayerBar
 import com.twitchnitro.app.ui.screens.PlayerScreen
 import com.twitchnitro.app.ui.screens.PlayerViewModel
+import com.twitchnitro.app.ui.screens.ProfileScreen
+import com.twitchnitro.app.ui.theme.NitroColors
 import com.twitchnitro.app.ui.theme.NitroTheme
 
 sealed interface NitroRoute {
@@ -56,6 +71,7 @@ sealed interface NitroRoute {
         val broadcasterId: String,
         val title: String,
         val viewerCount: Long,
+        val avatarUrl: String = "",
     ) : NitroRoute
 }
 
@@ -246,6 +262,7 @@ private fun TwitchNitroRoot(
 ) {
     val backStack = remember { mutableStateListOf<NitroRoute>(NitroRoute.Home) }
     var lastPlayedRoute by remember { mutableStateOf<NitroRoute.Player?>(null) }
+    var selectedNavTab by rememberSaveable { mutableStateOf(MainNavTab.Home) }
 
     val homeVm: HomeViewModel = viewModel(factory = remember(repo) { HomeViewModel.Factory(repo) })
     val homeState by homeVm.uiState.collectAsStateWithLifecycle()
@@ -282,50 +299,93 @@ private fun TwitchNitroRoot(
                     onWatchingChanged(false)
                     onDispose {}
                 }
-                HomeScreen(
-                    state = homeState,
-                    playbackState = playbackState,
-                    playerEngine = playerEngine,
-                    onSelectTab = homeVm::selectTab,
-                    onRefresh = { homeVm.refreshFeed(isPullToRefresh = true) },
-                    onToggleSearch = homeVm::toggleSearch,
-                    onSearchQueryChange = homeVm::onSearchQueryChanged,
-                    onOpenLogin = homeVm::openLoginSheet,
-                    onCloseLogin = homeVm::closeLoginSheet,
-                    onClientIdChange = homeVm::updateClientIdInput,
-                    onStartPkceSignIn = homeVm::startPkceSignIn,
-                    onAuthorizeUrlLaunched = homeVm::onAuthorizeUrlLaunched,
-                    onSignOut = homeVm::signOut,
-                    onExpandMiniPlayer = {
-                        val route = lastPlayedRoute?.takeIf {
-                            it.login.equals(playbackState.activeChannelLogin, ignoreCase = true)
-                        } ?: playbackState.activeChannelLogin.takeIf { it.isNotBlank() }?.let { login ->
-                            NitroRoute.Player(
-                                login = login,
-                                displayName = playbackState.activeDisplayName.ifBlank { login },
-                                broadcasterId = playbackState.activeBroadcasterId,
-                                title = playbackState.activeTitle,
-                                viewerCount = playbackState.activeViewerCount,
+                BackHandler(enabled = selectedNavTab != MainNavTab.Home) {
+                    selectedNavTab = MainNavTab.Home
+                }
+                val openChannel: (String, String, String, String, Long, String) -> Unit = { login, displayName, broadcasterId, title, viewerCount, avatarUrl ->
+                    val route = NitroRoute.Player(login, displayName, broadcasterId, title, viewerCount, avatarUrl)
+                    if (pushPlayerRoute(backStack, route)) {
+                        lastPlayedRoute = route
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(NitroColors.Background),
+                ) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        when (selectedNavTab) {
+                            MainNavTab.Home -> HomeScreen(
+                                state = homeState,
+                                onSelectTab = homeVm::selectTab,
+                                onRefresh = { homeVm.refreshFeed(isPullToRefresh = true) },
+                                onOpenLogin = { selectedNavTab = MainNavTab.Profile },
+                                onOpenChannel = openChannel,
+                            )
+
+                            MainNavTab.Browse -> BrowseScreen(
+                                state = homeState,
+                                onSearchQueryChange = homeVm::onSearchQueryChanged,
+                                onRefresh = {
+                                    if (homeState.activeTab != FeedTab.TopLive) {
+                                        homeVm.selectTab(FeedTab.TopLive)
+                                    } else {
+                                        homeVm.refreshFeed(isPullToRefresh = true)
+                                    }
+                                },
+                                onOpenChannel = openChannel,
+                            )
+
+                            MainNavTab.Profile -> ProfileScreen(
+                                state = homeState,
+                                onClientIdChange = homeVm::updateClientIdInput,
+                                onStartPkceSignIn = homeVm::startPkceSignIn,
+                                onAuthorizeUrlLaunched = homeVm::onAuthorizeUrlLaunched,
+                                onSignOut = homeVm::signOut,
                             )
                         }
-                        if (route != null) {
-                            lastPlayedRoute = route
-                            pushPlayerRoute(backStack, route)
-                        }
-                    },
-                    onToggleMiniPlayPause = playerEngine::togglePlayPause,
-                    onCloseMiniPlayer = {
-                        onReleaseBackgroundSession()
-                        playerEngine.stop()
-                        lastPlayedRoute = null
-                    },
-                    onOpenChannel = { login, displayName, broadcasterId, title, viewerCount ->
-                        val route = NitroRoute.Player(login, displayName, broadcasterId, title, viewerCount)
-                        if (pushPlayerRoute(backStack, route)) {
-                            lastPlayedRoute = route
-                        }
-                    },
-                )
+                    }
+
+                    if (playbackState.activeChannelLogin.isNotBlank()) {
+                        MiniPlayerBar(
+                            playbackState = playbackState,
+                            playerEngine = playerEngine,
+                            onExpand = {
+                                val route = lastPlayedRoute?.takeIf {
+                                    it.login.equals(playbackState.activeChannelLogin, ignoreCase = true)
+                                } ?: playbackState.activeChannelLogin.takeIf { it.isNotBlank() }?.let { login ->
+                                    NitroRoute.Player(
+                                        login = login,
+                                        displayName = playbackState.activeDisplayName.ifBlank { login },
+                                        broadcasterId = playbackState.activeBroadcasterId,
+                                        title = playbackState.activeTitle,
+                                        viewerCount = playbackState.activeViewerCount,
+                                    )
+                                }
+                                if (route != null) {
+                                    lastPlayedRoute = route
+                                    pushPlayerRoute(backStack, route)
+                                }
+                            },
+                            onTogglePlayPause = playerEngine::togglePlayPause,
+                            onClose = {
+                                onReleaseBackgroundSession()
+                                playerEngine.stop()
+                                lastPlayedRoute = null
+                            },
+                        )
+                    }
+
+                    NitroBottomNavBar(
+                        selectedTab = selectedNavTab,
+                        onSelectTab = { tab ->
+                            selectedNavTab = tab
+                            if (tab == MainNavTab.Browse && homeState.activeTab != FeedTab.TopLive && homeState.searchQuery.isEmpty()) {
+                                homeVm.selectTab(FeedTab.TopLive)
+                            }
+                        },
+                    )
+                }
             }
 
             entry<NitroRoute.Player> { channel ->
@@ -379,6 +439,7 @@ private fun TwitchNitroRoot(
 
                 PlayerScreen(
                     state = playerState,
+                    avatarUrl = channel.avatarUrl,
                     playerEngine = playerEngine,
                     isInPipMode = isInPipMode,
                     onBack = {

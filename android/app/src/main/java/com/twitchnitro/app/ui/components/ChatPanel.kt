@@ -171,8 +171,8 @@ fun ChatPanel(
                 state = listState,
                 reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 12.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
             ) {
                 items(
                     count = messages.size,
@@ -194,7 +194,7 @@ fun ChatPanel(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
-                        .background(NitroColors.SurfaceElevated)
+                        .background(NitroColors.InputSurface)
                         .border(0.5.dp, NitroColors.HairlineStrong, RoundedCornerShape(16.dp))
                         .clickable {
                             isAutoScrollEnabled = true
@@ -236,74 +236,86 @@ fun ChatPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(NitroColors.Surface)
+                    .background(NitroColors.Background)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
+                Row(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(NitroColors.Background)
-                        .border(0.5.dp, NitroColors.Hairline, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .background(NitroColors.InputSurface)
+                        .padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (composerText.isEmpty()) {
-                        Text(
-                            text = "Send a message",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = NitroColors.TextMuted,
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (composerText.isEmpty()) {
+                            Text(
+                                text = "Send a message",
+                                color = NitroColors.TextSecondary,
+                                fontSize = 14.5.sp,
+                            )
+                        }
+                        BasicTextField(
+                            value = composerText,
+                            onValueChange = onComposerTextChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = NitroColors.TextPrimary,
+                                fontSize = 14.5.sp,
+                            ),
+                            cursorBrush = SolidColor(NitroColors.TwitchPurpleActive),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { onSend() }),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    BasicTextField(
-                        value = composerText,
-                        onValueChange = onComposerTextChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = NitroColors.TextPrimary,
-                        ),
-                        cursorBrush = SolidColor(NitroColors.TextPrimary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { onSend() }),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                IconButton(
-                    onClick = onSend,
-                    enabled = composerText.isNotBlank(),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Send chat message",
-                        tint = if (composerText.isNotBlank()) {
-                            NitroColors.TextPrimary
-                        } else {
-                            NitroColors.TextMuted
-                        },
-                    )
+                    IconButton(
+                        onClick = onSend,
+                        enabled = composerText.isNotBlank(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Send chat message",
+                            tint = if (composerText.isNotBlank()) {
+                                NitroColors.TwitchPurpleActive
+                            } else {
+                                NitroColors.TextMuted
+                            },
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         } else {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(NitroColors.Surface)
-                    .clickable(onClick = onOpenLogin)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .background(NitroColors.Background)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                Text(
-                    text = "Sign in to chat",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = NitroColors.TextSecondary,
-                )
-                Text(
-                    text = "Sign in",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = NitroColors.TextPrimary,
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(NitroColors.InputSurface)
+                        .clickable(onClick = onOpenLogin)
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Sign in to chat",
+                        color = NitroColors.TextSecondary,
+                        fontSize = 14.sp,
+                    )
+                    Text(
+                        text = "Sign in",
+                        color = NitroColors.TwitchPurpleActive,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
     }
@@ -319,7 +331,7 @@ private fun ChatMessageRow(message: ChatMessageUi) {
         val inlineMap = HashMap<String, InlineTextContent>()
         val text = buildAnnotatedString {
             if (message.isSystem) {
-                withStyle(SpanStyle(color = NitroColors.TextMuted, fontSize = 12.sp)) {
+                withStyle(SpanStyle(color = NitroColors.TextSecondary, fontSize = 13.sp)) {
                     for (seg in message.segments) {
                         if (seg is ChatSegmentUi.Text) append(seg.text)
                     }
@@ -332,7 +344,7 @@ private fun ChatMessageRow(message: ChatMessageUi) {
                     val (label, bgColor, fgColor) = when (roleBadge) {
                         "broadcaster" -> Triple("HOST", Color(0xFF3F131E), Color(0xFFFCA5A5))
                         "moderator" -> Triple("MOD", Color(0xFF142E22), Color(0xFF6EE7B7))
-                        else -> Triple("VIP", Color(0xFF27272A), Color(0xFFE4E4E7))
+                        else -> Triple("VIP", Color(0xFF3B1233), Color(0xFFF472D0))
                     }
                     val badgeKey = "badge-$roleBadge"
                     appendInlineContent(badgeKey, label)
@@ -362,10 +374,10 @@ private fun ChatMessageRow(message: ChatMessageUi) {
                     }
                 }
 
-                withStyle(SpanStyle(color = nameColor, fontWeight = FontWeight.SemiBold)) {
+                withStyle(SpanStyle(color = nameColor, fontWeight = FontWeight.Bold)) {
                     append(message.displayName)
                 }
-                withStyle(SpanStyle(color = NitroColors.TextMuted)) {
+                withStyle(SpanStyle(color = NitroColors.TextPrimary)) {
                     append(if (message.isAction) " " else ": ")
                 }
 
@@ -410,7 +422,7 @@ private fun ChatMessageRow(message: ChatMessageUi) {
         text = annotated,
         inlineContent = inlineContent,
         style = MaterialTheme.typography.bodySmall.copy(
-            fontSize = 13.5.sp,
+            fontSize = 14.sp,
             lineHeight = 20.sp,
         ),
         modifier = Modifier.fillMaxWidth(),

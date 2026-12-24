@@ -143,13 +143,13 @@ fun LoginSheet(
                     label = { Text("Twitch Client ID") },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = NitroColors.TextPrimary,
-                        unfocusedBorderColor = NitroColors.Hairline,
+                        focusedBorderColor = NitroColors.TwitchPurpleActive,
+                        unfocusedBorderColor = NitroColors.HairlineStrong,
                         focusedTextColor = NitroColors.TextPrimary,
                         unfocusedTextColor = NitroColors.TextPrimary,
-                        focusedLabelColor = NitroColors.TextSecondary,
-                        unfocusedLabelColor = NitroColors.TextMuted,
-                        cursorColor = NitroColors.TextPrimary,
+                        focusedLabelColor = NitroColors.TwitchPurpleActive,
+                        unfocusedLabelColor = NitroColors.TextSecondary,
+                        cursorColor = NitroColors.TwitchPurpleActive,
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -178,13 +178,13 @@ fun LoginSheet(
                     onClick = onStartPkceSignIn,
                     enabled = !state.isLoading,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = NitroColors.TextPrimary,
-                        contentColor = NitroColors.Background,
-                        disabledContainerColor = NitroColors.SurfaceElevated,
+                        containerColor = NitroColors.TwitchPurplePrimary,
+                        contentColor = androidx.compose.ui.graphics.Color.White,
+                        disabledContainerColor = NitroColors.InputSurface,
                         disabledContentColor = NitroColors.TextMuted,
                     ),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
                 ) {
                     Text(if (state.isLoading) "Authorizing..." else "Continue in browser")
                 }

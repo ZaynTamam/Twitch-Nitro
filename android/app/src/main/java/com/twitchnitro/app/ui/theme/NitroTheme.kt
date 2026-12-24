@@ -12,24 +12,41 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/**
+ * Official Twitch Android Dark Palette — sampled directly from tv.twitch.android.app
+ * screenshots on Android 16 (tmp-qa/twitch-ref/). Flat colors only; no neon glows.
+ */
 object NitroColors {
     val CanvasBlack = Color(0xFF000000)
-    val Background = Color(0xFF09090B)
-    val Surface = Color(0xFF121215)
-    val SurfaceElevated = Color(0xFF18181B)
-    val Hairline = Color(0xFF27272A)
-    val HairlineStrong = Color(0xFF3F3F46)
+    val Background = Color(0xFF0E0E10)
+    val Surface = Color(0xFF18181B)
+    val SurfaceElevated = Color(0xFF1F1F23)
+    val ChipSurface = Color(0xFF242429)
+    val InputSurface = Color(0xFF26262C)
+    val SearchSurface = Color(0xFF34343A)
+    val Hairline = Color(0xFF26262C)
+    val HairlineStrong = Color(0xFF3B3B43)
 
-    val TextPrimary = Color(0xFFF4F4F5)
-    val TextSecondary = Color(0xFFA1A1AA)
-    val TextMuted = Color(0xFF71717A)
+    val TextPrimary = Color(0xFFEFEFF1)
+    val TextSecondary = Color(0xFFADADB8)
+    val TextMuted = Color(0xFF848494)
 
-    /** Single restrained functional live indicator. */
-    val LiveRed = Color(0xFFE11D48)
+    /** Official Twitch flat lavender purple for active nav icons/labels & Browse active tab text. */
+    val TwitchPurpleActive = Color(0xFFB896F8)
 
-    /** Translucent scrim used strictly for player HUD overlay. */
-    val HudScrim = Color(0xB309090B)
-    val HudSurface = Color(0xCC121215)
+    /** Official Twitch flat brand purple for primary CTA buttons & Browse tab indicator. */
+    val TwitchPurplePrimary = Color(0xFF9146FF)
+    val TwitchPurpleUnderline = Color(0xFF772CE8)
+
+    /** Official Twitch live crimson red (Home Live pill dot & Browse LIVE badge). */
+    val LiveRed = Color(0xFFD82F20)
+    val LiveBadgeCrimson = Color(0xFFD93427)
+
+    /** Translucent scrims used strictly on player HUD and stream thumbnail badges. */
+    val HudScrim = Color(0x73000000)
+    val HudSurface = Color(0xCC18181B)
+    val PillScrim = Color(0xA60E0E10)
+    val BadgeScrim = Color(0xD90E0E10)
 }
 
 object NitroSpacing {
@@ -49,9 +66,9 @@ object NitroMotion {
 }
 
 private val NitroColorScheme = darkColorScheme(
-    primary = NitroColors.TextPrimary,
-    onPrimary = NitroColors.Background,
-    secondary = NitroColors.TextSecondary,
+    primary = NitroColors.TwitchPurplePrimary,
+    onPrimary = Color(0xFFFFFFFF),
+    secondary = NitroColors.TwitchPurpleActive,
     onSecondary = NitroColors.Background,
     background = NitroColors.Background,
     onBackground = NitroColors.TextPrimary,
@@ -62,21 +79,21 @@ private val NitroColorScheme = darkColorScheme(
     outline = NitroColors.Hairline,
     outlineVariant = NitroColors.Hairline,
     error = NitroColors.LiveRed,
-    onError = NitroColors.TextPrimary,
+    onError = Color(0xFFFFFFFF),
 )
 
 private val NitroTypography = Typography(
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 19.sp,
         lineHeight = 24.sp,
         color = NitroColors.TextPrimary,
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 15.sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 16.sp,
         lineHeight = 20.sp,
         color = NitroColors.TextPrimary,
     ),
@@ -84,13 +101,13 @@ private val NitroTypography = Typography(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
-        lineHeight = 20.sp,
+        lineHeight = 19.sp,
         color = NitroColors.TextPrimary,
     ),
     bodySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
+        fontSize = 13.5.sp,
         lineHeight = 18.sp,
         color = NitroColors.TextSecondary,
     ),
@@ -102,12 +119,12 @@ private val NitroTypography = Typography(
         color = NitroColors.TextSecondary,
     ),
     labelSmall = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
+        fontSize = 11.5.sp,
         lineHeight = 14.sp,
         fontFeatureSettings = "tnum",
-        color = NitroColors.TextSecondary,
+        color = NitroColors.TextPrimary,
     ),
 )
 
