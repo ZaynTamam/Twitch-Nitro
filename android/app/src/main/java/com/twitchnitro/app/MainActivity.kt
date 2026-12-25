@@ -10,10 +10,12 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,14 +27,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -49,6 +54,7 @@ import com.twitchnitro.app.data.LivePreviewMode
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.StartTab
 import com.twitchnitro.app.data.suspendRunCatching
+import com.twitchnitro.app.perf.StartupProfiler
 import com.twitchnitro.app.player.FeedPreviewController
 import com.twitchnitro.app.player.PlaybackService
 import com.twitchnitro.app.player.PlayerEngineRegistry
@@ -89,8 +95,16 @@ class MainActivity : ComponentActivity() {
 
     private val repo: NitroRepository
         get() = (application as TwitchNitroApp).repository
-    private val playerEngine by lazy { PlayerEngineRegistry.getOrCreate(applicationContext) }
-    private val feedPreviewController by lazy { FeedPreviewController(applicationContext, repo) }
+    private val playerEngine by lazy {
+        StartupProfiler.measure("Media3PlayerEngine.<init> (exoPlayer=lazy)") {
+            PlayerEngineRegistry.getOrCreate(applicationContext)
+        }
+    }
+    private val feedPreviewController by lazy {
+        StartupProfiler.measure("FeedPreviewController.<init> (exoPlayer=lazy)") {
+            FeedPreviewController(applicationContext, repo)
+        }
+    }
     private var isInPipState by mutableStateOf(false)
     private var isWatchingStream by mutableStateOf(false)
     private var pendingAuthCallbackUri by mutableStateOf<Uri?>(null)
@@ -101,15 +115,26 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashStartMs = SystemClock.elapsedRealtime()
+        val splashScreen = installSplashScreen()
+        StartupProfiler.mark("MainActivity.onCreate start")
         super.onCreate(savedInstanceState)
+        splashScreen.setKeepOnScreenCondition {
+            !repo.isAppSettingsLoaded &&
+                (SystemClock.elapsedRealtime() - splashStartMs) < SPLASH_MAX_HOLD_MS
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         handleAuthIntent(intent)
+        StartupProfiler.mark("MainActivity.onCreate pre-setContent")
 
         setContent {
             val appSettings by repo.appSettings.collectAsStateWithLifecycle()
+            SideEffect {
+                StartupProfiler.markFirstComposeFrame()
+            }
             NitroTheme(amoledBlack = appSettings.amoledBlack) {
                 TwitchNitroRoot(
                     repo = repo,
@@ -253,6 +278,10 @@ class MainActivity : ComponentActivity() {
         }
         super.onDestroy()
     }
+
+    companion object {
+        private const val SPLASH_MAX_HOLD_MS = 300L
+    }
 }
 
 internal fun pushPlayerRoute(backStack: MutableList<NitroRoute>, route: NitroRoute.Player): Boolean {
@@ -279,13 +308,33 @@ private fun TwitchNitroRoot(
 ) {
     val backStack = remember { mutableStateListOf<NitroRoute>(NitroRoute.Home) }
     var lastPlayedRoute by remember { mutableStateOf<NitroRoute.Player?>(null) }
-    var selectedNavTab by rememberSaveable { mutableStateOf(MainNavTab.Home) }
-    var coldStartNavApplied by rememberSaveable { mutableStateOf(false) }
+    var selectedNavTab by rememberSaveable {
+        mutableStateOf(
+            if (repo.isAppSettingsLoaded && repo.appSettings.value.startTab == StartTab.BROWSE) {
+                MainNavTab.Browse
+            } else {
+                MainNavTab.Home
+            },
+        )
+    }
+    var coldStartNavApplied by rememberSaveable { mutableStateOf(repo.isAppSettingsLoaded) }
 
     val homeVm: HomeViewModel = viewModel(factory = remember(repo) { HomeViewModel.Factory(repo) })
     val homeState by homeVm.uiState.collectAsStateWithLifecycle()
     val playbackState by playerEngine.state.collectAsStateWithLifecycle()
     val previewState by feedPreviewController.state.collectAsStateWithLifecycle()
+
+    val isInitialFeedReady = when (selectedNavTab) {
+        MainNavTab.Home -> !homeState.isLoading || homeState.channels.isNotEmpty() || homeState.errorMessage != null
+        MainNavTab.Browse -> !homeState.isLoadingCategories || homeState.categories.isNotEmpty() || homeState.categoriesError != null
+        MainNavTab.Profile -> true
+    }
+    ReportDrawnWhen { isInitialFeedReady }
+    LaunchedEffect(isInitialFeedReady) {
+        if (isInitialFeedReady) {
+            StartupProfiler.markFullyDrawn()
+        }
+    }
     val rootLifecycleOwner = LocalLifecycleOwner.current
     var isAppForeground by remember { mutableStateOf(true) }
 
@@ -411,26 +460,35 @@ private fun TwitchNitroRoot(
                 BackHandler(enabled = selectedNavTab != MainNavTab.Home) {
                     selectedNavTab = MainNavTab.Home
                 }
-                val openChannel: (String, String, String, String, Long, String, Boolean) -> Unit = { login, displayName, broadcasterId, title, viewerCount, avatarUrl, isPartner ->
-                    feedPreviewController.stop()
-                    val startedAt = (homeState.channels + homeState.browseLiveChannels + homeState.categoryStreams)
-                        .firstOrNull { it.login.equals(login, ignoreCase = true) && it.startedAt.isNotBlank() }
-                        ?.startedAt
-                        .orEmpty()
-                    val route = NitroRoute.Player(
-                        login = login,
-                        displayName = displayName,
-                        broadcasterId = broadcasterId,
-                        title = title,
-                        viewerCount = viewerCount,
-                        avatarUrl = avatarUrl,
-                        isPartner = isPartner,
-                        startedAt = startedAt,
-                    )
-                    if (pushPlayerRoute(backStack, route)) {
-                        lastPlayedRoute = route
+                val latestHomeState by rememberUpdatedState(homeState)
+                val openChannel: (String, String, String, String, Long, String, Boolean) -> Unit =
+                    remember(backStack, feedPreviewController) {
+                        { login, displayName, broadcasterId, title, viewerCount, avatarUrl, isPartner ->
+                            feedPreviewController.stop()
+                            val stateSnapshot = latestHomeState
+                            val startedAt = (
+                                stateSnapshot.channels +
+                                    stateSnapshot.browseLiveChannels +
+                                    stateSnapshot.categoryStreams
+                                )
+                                .firstOrNull { it.login.equals(login, ignoreCase = true) && it.startedAt.isNotBlank() }
+                                ?.startedAt
+                                .orEmpty()
+                            val route = NitroRoute.Player(
+                                login = login,
+                                displayName = displayName,
+                                broadcasterId = broadcasterId,
+                                title = title,
+                                viewerCount = viewerCount,
+                                avatarUrl = avatarUrl,
+                                isPartner = isPartner,
+                                startedAt = startedAt,
+                            )
+                            if (pushPlayerRoute(backStack, route)) {
+                                lastPlayedRoute = route
+                            }
+                        }
                     }
-                }
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -526,7 +584,9 @@ private fun TwitchNitroRoot(
                         selectedTab = selectedNavTab,
                         onSelectTab = { tab ->
                             selectedNavTab = tab
-                            if (tab == MainNavTab.Browse) {
+                            if (tab == MainNavTab.Home) {
+                                homeVm.ensureHomeFeedLoaded()
+                            } else if (tab == MainNavTab.Browse) {
                                 homeVm.ensureCategoriesLoaded()
                                 if (homeState.activeBrowseTab == BrowseTab.LiveChannels &&
                                     homeState.searchQuery.isEmpty()

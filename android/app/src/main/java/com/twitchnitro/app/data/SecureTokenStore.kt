@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -26,6 +27,7 @@ private val Context.nitroVaultDataStore: DataStore<Preferences> by preferencesDa
     name = "twitch_nitro_secure_vault",
 )
 
+@Immutable
 data class StoredCredentials(
     val clientId: String,
     val accessToken: String,
@@ -35,6 +37,7 @@ data class StoredCredentials(
     val displayName: String,
 )
 
+@Immutable
 data class PendingPkceState(
     val clientId: String,
     val codeVerifier: String,
