@@ -116,6 +116,7 @@ pub struct FfiLiveChannel {
     pub avatar_url: String,
     pub started_at: String,
     pub is_mature: bool,
+    pub is_partner: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -127,7 +128,9 @@ pub struct FfiChannelSearchItem {
     pub title: String,
     pub is_live: bool,
     pub thumbnail_url: String,
+    pub avatar_url: String,
     pub viewer_count: u64,
+    pub is_partner: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -321,8 +324,15 @@ impl NitroClient {
         Ok(list.into_iter().map(Into::into).collect())
     }
 
-    pub async fn get_public_top_streams(&self, limit: u32) -> Result<Vec<FfiLiveChannel>, FfiError> {
-        let list = self.core.get_public_top_streams(limit).await?;
+    pub async fn get_public_top_streams(
+        &self,
+        limit: u32,
+        language: Option<String>,
+    ) -> Result<Vec<FfiLiveChannel>, FfiError> {
+        let list = self
+            .core
+            .get_public_top_streams(limit, language.as_deref())
+            .await?;
         Ok(list.into_iter().map(Into::into).collect())
     }
 
@@ -335,11 +345,20 @@ impl NitroClient {
         &self,
         category_name: String,
         limit: u32,
+        language: Option<String>,
     ) -> Result<Vec<FfiLiveChannel>, FfiError> {
         let list = self
             .core
-            .get_live_streams_by_category(&category_name, limit)
+            .get_live_streams_by_category(&category_name, limit, language.as_deref())
             .await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn get_live_streams_by_logins(
+        &self,
+        logins: Vec<String>,
+    ) -> Result<Vec<FfiLiveChannel>, FfiError> {
+        let list = self.core.get_live_streams_by_logins(&logins).await?;
         Ok(list.into_iter().map(Into::into).collect())
     }
 
@@ -501,6 +520,7 @@ impl From<LiveChannel> for FfiLiveChannel {
             avatar_url: v.avatar_url,
             started_at: v.started_at,
             is_mature: v.is_mature,
+            is_partner: v.is_partner,
         }
     }
 }
@@ -515,7 +535,9 @@ impl From<ChannelSearchItem> for FfiChannelSearchItem {
             title: v.title,
             is_live: v.is_live,
             thumbnail_url: v.thumbnail_url,
+            avatar_url: v.avatar_url,
             viewer_count: v.viewer_count,
+            is_partner: v.is_partner,
         }
     }
 }

@@ -54,10 +54,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.twitchnitro.app.data.SavedFavoriteChannel
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.VideoPlayerEngine
 import com.twitchnitro.app.ui.components.ChannelAvatar
+import com.twitchnitro.app.ui.components.FollowToggleButton
 import com.twitchnitro.app.ui.components.LiveDot
+import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
+import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
 import com.twitchnitro.app.ui.theme.NitroColors
 
@@ -69,10 +73,15 @@ fun HomeScreen(
     onSelectHomeCategory: (String?) -> Unit,
     onRefresh: () -> Unit,
     onOpenLogin: () -> Unit,
-    onOpenChannel: (login: String, displayName: String, broadcasterId: String, title: String, viewerCount: Long, avatarUrl: String) -> Unit,
+    onToggleFollow: (login: String, displayName: String, avatarUrl: String, isPartner: Boolean) -> Unit,
+    onOpenChannel: (login: String, displayName: String, broadcasterId: String, title: String, viewerCount: Long, avatarUrl: String, isPartner: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val feedListState = rememberLazyListState()
+    val followingListState = rememberLazyListState()
+    val topLiveListState = rememberLazyListState()
+    val feedListState = if (state.activeTab == FeedTab.Following) followingListState else topLiveListState
+    val isSignedOut = state.credentials == null
+    val isLocalFollowingTab = state.activeTab == FeedTab.Following && isSignedOut
     val categoryChips = remember(state.channels) { deriveHomeCategoryChips(state.channels) }
     val filteredChannels = remember(state.channels, state.selectedHomeCategory) {
         val selected = state.selectedHomeCategory
@@ -102,6 +111,10 @@ fun HomeScreen(
             )
         } else {
             Spacer(modifier = Modifier.height(4.dp))
+        }
+
+        if (isLocalFollowingTab && state.localFavorites.isNotEmpty()) {
+            LocalFollowingStatusHeader(savedCount = state.localFavorites.size)
         }
 
         HorizontalDivider(thickness = 0.5.dp, color = NitroColors.SurfaceElevated)
@@ -135,12 +148,27 @@ fun HomeScreen(
                         )
                     }
 
-                    state.activeTab == FeedTab.Following && state.credentials == null -> {
-                        HomeEmptyStatusBlock(
-                            message = "Sign in to load your followed live channels.",
-                            actionLabel = "Sign in with Twitch",
-                            isPrimaryAction = true,
-                            onAction = onOpenLogin,
+                    isLocalFollowingTab && state.localFavorites.isEmpty() -> {
+                        LocalFollowingEmptyBlock(onOpenLogin = onOpenLogin)
+                    }
+
+                    isLocalFollowingTab && filteredChannels.isEmpty() -> {
+                        LocalFollowingAllOfflineList(
+                            favorites = state.localFavorites,
+                            onUnfollow = { fav ->
+                                onToggleFollow(fav.login, fav.displayName, fav.avatarUrl, fav.isPartner)
+                            },
+                            onOpenFavorite = { fav ->
+                                onOpenChannel(
+                                    fav.login,
+                                    fav.displayName,
+                                    "",
+                                    "",
+                                    0L,
+                                    fav.avatarUrl,
+                                    fav.isPartner,
+                                )
+                            },
                         )
                     }
 
@@ -167,8 +195,22 @@ fun HomeScreen(
                                 items = filteredChannels,
                                 key = { _, item -> item.login },
                             ) { index, channel ->
+                                val isFollowedLocally = channel.login.lowercase() in state.localFavoriteLogins
                                 TwitchStreamCard(
                                     channel = channel,
+                                    isFollowing = isFollowedLocally,
+                                    onToggleFollow = if (isSignedOut) {
+                                        {
+                                            onToggleFollow(
+                                                channel.login,
+                                                channel.displayName,
+                                                channel.avatarUrl,
+                                                channel.isPartner,
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
                                     onClick = {
                                         onOpenChannel(
                                             channel.login,
@@ -177,6 +219,7 @@ fun HomeScreen(
                                             channel.title,
                                             channel.viewerCount,
                                             channel.avatarUrl,
+                                            channel.isPartner,
                                         )
                                     },
                                 )
@@ -343,6 +386,8 @@ private fun HomeUnderlineTab(
 @Composable
 internal fun TwitchStreamCard(
     channel: LiveChannelUi,
+    isFollowing: Boolean = false,
+    onToggleFollow: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     Column(
@@ -420,16 +465,32 @@ internal fun TwitchStreamCard(
                     size = 32.dp,
                 )
                 Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = channel.displayName,
-                    color = NitroColors.TextPrimary,
-                    fontSize = 16.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Row(
                     modifier = Modifier.weight(1f),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = formatChannelDisplayName(channel.displayName, channel.login),
+                        color = NitroColors.TextPrimary,
+                        fontSize = 15.5.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (channel.isPartner) {
+                        VerifiedPartnerBadge(size = 15.dp)
+                    }
+                }
+                if (onToggleFollow != null) {
+                    Spacer(modifier = Modifier.width(10.dp))
+                    FollowToggleButton(
+                        isFollowing = isFollowing,
+                        onClick = onToggleFollow,
+                    )
+                }
             }
 
             if (channel.title.isNotBlank()) {
@@ -576,6 +637,147 @@ fun MiniPlayerBar(
             }
         }
         HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+    }
+}
+
+@Composable
+private fun LocalFollowingStatusHeader(savedCount: Int) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = "Saved on this device",
+            color = NitroColors.TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Text(
+            text = "$savedCount followed",
+            color = NitroColors.TextMuted,
+            fontSize = 12.sp,
+        )
+    }
+}
+
+@Composable
+private fun LocalFollowingEmptyBlock(onOpenLogin: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 32.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = "No saved channels yet",
+            color = NitroColors.TextPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "Tap Follow on any stream to track who is live on this device without signing in.",
+            style = MaterialTheme.typography.bodySmall,
+            color = NitroColors.TextSecondary,
+        )
+        Spacer(modifier = Modifier.height(18.dp))
+        Button(
+            onClick = onOpenLogin,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = NitroColors.ChipSurface,
+                contentColor = NitroColors.TextPrimary,
+            ),
+            shape = CircleShape,
+        ) {
+            Text("Sign in with Twitch", fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun LocalFollowingAllOfflineList(
+    favorites: List<SavedFavoriteChannel>,
+    onUnfollow: (SavedFavoriteChannel) -> Unit,
+    onOpenFavorite: (SavedFavoriteChannel) -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp),
+    ) {
+        item(key = "__local_offline_header__") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                Text(
+                    text = "None of your saved channels are live",
+                    color = NitroColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Pull to refresh or manage your saved channels below.",
+                    color = NitroColors.TextSecondary,
+                    fontSize = 13.sp,
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+        }
+        items(items = favorites, key = { it.login }) { fav ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenFavorite(fav) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ChannelAvatar(
+                    displayName = fav.displayName,
+                    avatarUrl = fav.avatarUrl,
+                    size = 38.dp,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = formatChannelDisplayName(fav.displayName, fav.login),
+                            color = NitroColors.TextPrimary,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (fav.isPartner) {
+                            VerifiedPartnerBadge(size = 14.dp)
+                        }
+                    }
+                    Text(
+                        text = "Offline",
+                        color = NitroColors.TextMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+                FollowToggleButton(
+                    isFollowing = true,
+                    onClick = { onUnfollow(fav) },
+                )
+            }
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = NitroColors.Hairline,
+                modifier = Modifier.padding(start = 66.dp),
+            )
+        }
     }
 }
 

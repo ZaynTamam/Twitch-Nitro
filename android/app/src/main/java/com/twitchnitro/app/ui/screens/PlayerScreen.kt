@@ -92,7 +92,10 @@ import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.player.VideoPlayerEngine
 import com.twitchnitro.app.ui.components.ChannelAvatar
 import com.twitchnitro.app.ui.components.ChatPanel
+import com.twitchnitro.app.ui.components.FollowToggleButton
 import com.twitchnitro.app.ui.components.LiveDot
+import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
+import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
 import com.twitchnitro.app.ui.theme.NitroColors
 import com.twitchnitro.app.ui.theme.NitroMotion
@@ -105,6 +108,9 @@ private enum class GestureOverlayKind { Brightness, Volume }
 fun PlayerScreen(
     state: PlayerScreenUiState,
     avatarUrl: String = "",
+    isPartner: Boolean = false,
+    isFollowing: Boolean = false,
+    onToggleFollow: (() -> Unit)? = null,
     playerEngine: VideoPlayerEngine,
     isInPipMode: Boolean,
     onBack: () -> Unit,
@@ -256,10 +262,14 @@ fun PlayerScreen(
             )
 
             StreamMetaStrip(
+                channelLogin = state.channelLogin,
                 displayName = state.displayName,
                 avatarUrl = avatarUrl,
+                isPartner = isPartner,
                 title = state.title,
                 viewerCount = state.viewerCount,
+                isFollowing = isFollowing,
+                onToggleFollow = onToggleFollow,
             )
 
             HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
@@ -679,10 +689,14 @@ private fun VideoStage(
 
 @Composable
 private fun StreamMetaStrip(
+    channelLogin: String,
     displayName: String,
     avatarUrl: String,
+    isPartner: Boolean,
     title: String,
     viewerCount: Long,
+    isFollowing: Boolean,
+    onToggleFollow: (() -> Unit)?,
 ) {
     Row(
         modifier = Modifier
@@ -700,19 +714,23 @@ private fun StreamMetaStrip(
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text(
-                    text = displayName,
+                    text = formatChannelDisplayName(displayName, channelLogin),
                     color = NitroColors.TextPrimary,
-                    fontSize = 16.sp,
+                    fontSize = 15.5.sp,
                     lineHeight = 20.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                if (isPartner) {
+                    VerifiedPartnerBadge(size = 15.dp)
+                }
                 if (viewerCount > 0L) {
+                    Spacer(modifier = Modifier.width(2.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -738,6 +756,13 @@ private fun StreamMetaStrip(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (onToggleFollow != null) {
+            Spacer(modifier = Modifier.width(10.dp))
+            FollowToggleButton(
+                isFollowing = isFollowing,
+                onClick = onToggleFollow,
+            )
         }
     }
 }

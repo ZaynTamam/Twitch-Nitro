@@ -163,9 +163,13 @@ impl TwitchCore {
         helix::get_followed_live_streams(&self.http, client_id, access_token, user_id).await
     }
 
-    pub async fn get_public_top_streams(&self, limit: u32) -> Result<Vec<LiveChannel>, CoreError> {
+    pub async fn get_public_top_streams(
+        &self,
+        limit: u32,
+        language: Option<&str>,
+    ) -> Result<Vec<LiveChannel>, CoreError> {
         self.ensure_global_emotes_prefetched();
-        helix::get_public_top_streams(&self.http, limit).await
+        helix::get_public_top_streams(&self.http, limit, language).await
     }
 
     pub async fn get_top_categories(&self, limit: u32) -> Result<Vec<CategoryInfo>, CoreError> {
@@ -176,9 +180,18 @@ impl TwitchCore {
         &self,
         category_name: &str,
         limit: u32,
+        language: Option<&str>,
     ) -> Result<Vec<LiveChannel>, CoreError> {
         self.ensure_global_emotes_prefetched();
-        helix::get_public_live_streams_by_category(&self.http, category_name, limit).await
+        helix::get_public_live_streams_by_category(&self.http, category_name, limit, language).await
+    }
+
+    pub async fn get_live_streams_by_logins(
+        &self,
+        logins: &[String],
+    ) -> Result<Vec<LiveChannel>, CoreError> {
+        self.ensure_global_emotes_prefetched();
+        helix::get_public_live_streams_by_logins(&self.http, logins).await
     }
 
     pub async fn search_channels(

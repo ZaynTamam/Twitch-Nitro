@@ -22,7 +22,8 @@ async fn main() {
         "ping" => println!("{}", twitch_core::core_ping("twitch-cli")),
         "top" => {
             let limit = args.get(1).and_then(|s| s.parse::<u32>().ok()).unwrap_or(10);
-            match core.get_public_top_streams(limit).await {
+            let lang = args.get(2).map(String::as_str);
+            match core.get_public_top_streams(limit, lang).await {
                 Ok(streams) => {
                     for s in streams {
                         println!(

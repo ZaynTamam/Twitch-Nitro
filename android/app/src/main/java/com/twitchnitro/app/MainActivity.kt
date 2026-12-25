@@ -73,6 +73,7 @@ sealed interface NitroRoute {
         val title: String,
         val viewerCount: Long,
         val avatarUrl: String = "",
+        val isPartner: Boolean = false,
     ) : NitroRoute
 }
 
@@ -303,8 +304,8 @@ private fun TwitchNitroRoot(
                 BackHandler(enabled = selectedNavTab != MainNavTab.Home) {
                     selectedNavTab = MainNavTab.Home
                 }
-                val openChannel: (String, String, String, String, Long, String) -> Unit = { login, displayName, broadcasterId, title, viewerCount, avatarUrl ->
-                    val route = NitroRoute.Player(login, displayName, broadcasterId, title, viewerCount, avatarUrl)
+                val openChannel: (String, String, String, String, Long, String, Boolean) -> Unit = { login, displayName, broadcasterId, title, viewerCount, avatarUrl, isPartner ->
+                    val route = NitroRoute.Player(login, displayName, broadcasterId, title, viewerCount, avatarUrl, isPartner)
                     if (pushPlayerRoute(backStack, route)) {
                         lastPlayedRoute = route
                     }
@@ -322,12 +323,14 @@ private fun TwitchNitroRoot(
                                 onSelectHomeCategory = homeVm::selectHomeCategory,
                                 onRefresh = { homeVm.refreshFeed(isPullToRefresh = true) },
                                 onOpenLogin = { selectedNavTab = MainNavTab.Profile },
+                                onToggleFollow = homeVm::toggleLocalFollow,
                                 onOpenChannel = openChannel,
                             )
 
                             MainNavTab.Browse -> BrowseScreen(
                                 state = homeState,
                                 onSelectBrowseTab = homeVm::selectBrowseTab,
+                                onSelectBrowseLanguage = homeVm::selectBrowseLanguage,
                                 onRefreshCategories = { homeVm.refreshCategories(isPullToRefresh = true) },
                                 onOpenCategory = homeVm::openBrowseCategory,
                                 onRefreshCategoryStreams = {
@@ -336,12 +339,9 @@ private fun TwitchNitroRoot(
                                 onClearCategory = homeVm::clearBrowseCategory,
                                 onSearchQueryChange = homeVm::onSearchQueryChanged,
                                 onRefreshLiveChannels = {
-                                    if (homeState.activeTab != FeedTab.TopLive) {
-                                        homeVm.selectTab(FeedTab.TopLive)
-                                    } else {
-                                        homeVm.refreshFeed(isPullToRefresh = true)
-                                    }
+                                    homeVm.refreshBrowseLiveChannels(isPullToRefresh = true)
                                 },
+                                onToggleFollow = homeVm::toggleLocalFollow,
                                 onOpenChannel = openChannel,
                             )
 
@@ -392,10 +392,9 @@ private fun TwitchNitroRoot(
                             if (tab == MainNavTab.Browse) {
                                 homeVm.ensureCategoriesLoaded()
                                 if (homeState.activeBrowseTab == BrowseTab.LiveChannels &&
-                                    homeState.activeTab != FeedTab.TopLive &&
                                     homeState.searchQuery.isEmpty()
                                 ) {
-                                    homeVm.selectTab(FeedTab.TopLive)
+                                    homeVm.ensureBrowseLiveLoaded()
                                 }
                             }
                         },
@@ -452,9 +451,24 @@ private fun TwitchNitroRoot(
                     }
                 }
 
+                val isFollowedLocally = channel.login.lowercase() in homeState.localFavoriteLogins
                 PlayerScreen(
                     state = playerState,
                     avatarUrl = channel.avatarUrl,
+                    isPartner = channel.isPartner,
+                    isFollowing = isFollowedLocally,
+                    onToggleFollow = if (homeState.credentials == null) {
+                        {
+                            homeVm.toggleLocalFollow(
+                                login = channel.login,
+                                displayName = channel.displayName,
+                                avatarUrl = channel.avatarUrl,
+                                isPartner = channel.isPartner,
+                            )
+                        }
+                    } else {
+                        null
+                    },
                     playerEngine = playerEngine,
                     isInPipMode = isInPipMode,
                     onBack = {
