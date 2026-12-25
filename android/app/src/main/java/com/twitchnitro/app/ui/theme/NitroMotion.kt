@@ -98,3 +98,67 @@ fun bottomBarTranslationFraction(progress: Float): Float {
     val p = progress.coerceIn(0f, 1f)
     return ((p - 0.05f) / 0.45f).coerceIn(0f, 1f)
 }
+
+/**
+ * Pure scroll state for smoothly auto-hiding the floating bottom navigation pill
+ * when scrolling down feeds and revealing it immediately on upward scroll or at top.
+ */
+data class FloatingBarScrollState(
+    val isVisible: Boolean = true,
+    val accumulatedDeltaPx: Float = 0f,
+)
+
+/**
+ * Reduces a feed scroll delta (`scrollDownDeltaPx > 0` when scrolling down through feed items,
+ * `< 0` when scrolling back up toward the top) into the next [FloatingBarScrollState].
+ */
+fun reduceFloatingBarScroll(
+    current: FloatingBarScrollState,
+    scrollDownDeltaPx: Float,
+    hideThresholdPx: Float,
+    showThresholdPx: Float,
+    isAtTop: Boolean = false,
+): FloatingBarScrollState {
+    if (isAtTop) {
+        return FloatingBarScrollState(isVisible = true, accumulatedDeltaPx = 0f)
+    }
+    if (scrollDownDeltaPx == 0f) return current
+
+    val hideThreshold = hideThresholdPx.coerceAtLeast(1f)
+    val showThreshold = showThresholdPx.coerceAtLeast(1f)
+
+    // Reset accumulated distance whenever scroll direction flips for instant responsiveness.
+    val sameDirection = (current.accumulatedDeltaPx >= 0f && scrollDownDeltaPx > 0f) ||
+        (current.accumulatedDeltaPx <= 0f && scrollDownDeltaPx < 0f)
+    val nextAccum = if (sameDirection) {
+        current.accumulatedDeltaPx + scrollDownDeltaPx
+    } else {
+        scrollDownDeltaPx
+    }
+
+    return when {
+        current.isVisible && nextAccum >= hideThreshold ->
+            FloatingBarScrollState(isVisible = false, accumulatedDeltaPx = 0f)
+        !current.isVisible && nextAccum <= -showThreshold ->
+            FloatingBarScrollState(isVisible = true, accumulatedDeltaPx = 0f)
+        else ->
+            current.copy(accumulatedDeltaPx = nextAccum)
+    }
+}
+
+/**
+ * Pure vertical drop offset (px) for the collapsed floating MiniPlayerBar when the
+ * floating bottom pill auto-hides during feed scroll. Automatically fades to 0 as
+ * the player sheet expands (`progress -> 1f`) so 1:1 drag/spring motion never jumps.
+ */
+fun miniPlayerDropOffsetPx(
+    playerProgress: Float,
+    chromeHiddenFraction: Float,
+    pillHeightPx: Float,
+    gapPx: Float,
+): Float {
+    val p = playerProgress.coerceIn(0f, 1f)
+    val hidden = chromeHiddenFraction.coerceIn(0f, 1f)
+    val travel = (pillHeightPx + gapPx).coerceAtLeast(0f)
+    return travel * hidden * (1f - p)
+}

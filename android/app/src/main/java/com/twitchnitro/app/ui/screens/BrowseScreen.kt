@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -50,16 +51,23 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -67,6 +75,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -75,6 +84,8 @@ import com.twitchnitro.app.player.FeedPreviewState
 import com.twitchnitro.app.player.ObserveFeedAutoplayPreview
 import com.twitchnitro.app.ui.components.ChannelAvatar
 import com.twitchnitro.app.ui.components.LiveDot
+import com.twitchnitro.app.ui.components.ScrollEdge
+import com.twitchnitro.app.ui.components.ScrollEdgeFadeOverlay
 import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
@@ -96,6 +107,8 @@ fun BrowseScreen(
     previewState: FeedPreviewState = FeedPreviewState(),
     autoplayPreviewEnabled: Boolean = false,
     longPressPreviewEnabled: Boolean = false,
+    bottomContentPadding: Dp = 96.dp,
+    onFeedScrollDelta: (scrollDownDeltaPx: Float, isAtTop: Boolean) -> Unit = { _, _ -> },
     onSelectBrowseTab: (BrowseTab) -> Unit,
     onSelectBrowseLanguage: (BrowseLanguage) -> Unit,
     onRefreshCategories: () -> Unit,
@@ -112,8 +125,54 @@ fun BrowseScreen(
     val hasSearchQuery = state.searchQuery.isNotEmpty()
     val hasSelectedCategory = state.selectedBrowseCategory != null && !hasSearchQuery
     val isSignedOut = state.credentials == null
+    val categoriesGridState = rememberLazyGridState()
     val categoryStreamsListState = rememberLazyListState()
     val browseLiveListState = rememberLazyListState()
+
+    val latestOnFeedScroll by rememberUpdatedState(onFeedScrollDelta)
+    val isBrowseAtTop by remember(
+        hasSearchQuery,
+        hasSelectedCategory,
+        state.activeBrowseTab,
+        categoriesGridState,
+        categoryStreamsListState,
+        browseLiveListState,
+    ) {
+        derivedStateOf {
+            when {
+                hasSearchQuery -> true
+                hasSelectedCategory ->
+                    categoryStreamsListState.firstVisibleItemIndex == 0 &&
+                        categoryStreamsListState.firstVisibleItemScrollOffset == 0
+                state.activeBrowseTab == BrowseTab.Categories ->
+                    categoriesGridState.firstVisibleItemIndex == 0 &&
+                        categoriesGridState.firstVisibleItemScrollOffset == 0
+                else ->
+                    browseLiveListState.firstVisibleItemIndex == 0 &&
+                        browseLiveListState.firstVisibleItemScrollOffset == 0
+            }
+        }
+    }
+    LaunchedEffect(isBrowseAtTop) {
+        if (isBrowseAtTop) {
+            latestOnFeedScroll(0f, true)
+        }
+    }
+    val latestIsAtTop by rememberUpdatedState(isBrowseAtTop)
+    val chromeScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && consumed.y != 0f) {
+                    latestOnFeedScroll(-consumed.y, latestIsAtTop)
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     val isCategoryDetailFeed = hasSelectedCategory && state.categoryStreams.isNotEmpty()
     val isLiveChannelsFeed = !hasSearchQuery &&
@@ -210,6 +269,7 @@ fun BrowseScreen(
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     BrowseSearchResultsBody(
                         state = state,
+                        bottomContentPadding = bottomContentPadding,
                         onOpenChannel = onOpenChannel,
                     )
                 }
@@ -254,7 +314,12 @@ fun BrowseScreen(
                 )
                 HorizontalDivider(thickness = 0.5.dp, color = NitroColors.SurfaceElevated)
 
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .nestedScroll(chromeScrollConnection),
+                ) {
                     PullToRefreshBox(
                         isRefreshing = state.isRefreshingCategoryStreams,
                         onRefresh = onRefreshCategoryStreams,
@@ -286,7 +351,7 @@ fun BrowseScreen(
                                 LazyColumn(
                                     state = categoryStreamsListState,
                                     modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp),
+                                    contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
                                 ) {
                                     itemsIndexed(
                                         items = state.categoryStreams,
@@ -331,6 +396,16 @@ fun BrowseScreen(
                             }
                         }
                     }
+                    ScrollEdgeFadeOverlay(
+                        edge = ScrollEdge.Top,
+                        height = 16.dp,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                    ScrollEdgeFadeOverlay(
+                        edge = ScrollEdge.Bottom,
+                        height = 104.dp,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
                 }
             }
 
@@ -341,7 +416,12 @@ fun BrowseScreen(
                     onSelectTab = onSelectBrowseTab,
                 )
 
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .nestedScroll(chromeScrollConnection),
+                ) {
                     when (state.activeBrowseTab) {
                         BrowseTab.Categories -> {
                             PullToRefreshBox(
@@ -370,12 +450,13 @@ fun BrowseScreen(
                                     else -> {
                                         LazyVerticalGrid(
                                             columns = GridCells.Fixed(3),
+                                            state = categoriesGridState,
                                             modifier = Modifier.fillMaxSize(),
                                             contentPadding = PaddingValues(
                                                 start = 16.dp,
                                                 end = 16.dp,
                                                 top = 14.dp,
-                                                bottom = 24.dp,
+                                                bottom = bottomContentPadding,
                                             ),
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -393,6 +474,16 @@ fun BrowseScreen(
                                     }
                                 }
                             }
+                            ScrollEdgeFadeOverlay(
+                                edge = ScrollEdge.Top,
+                                height = 16.dp,
+                                modifier = Modifier.align(Alignment.TopCenter),
+                            )
+                            ScrollEdgeFadeOverlay(
+                                edge = ScrollEdge.Bottom,
+                                height = 104.dp,
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
                         }
 
                         BrowseTab.LiveChannels -> {
@@ -402,81 +493,93 @@ fun BrowseScreen(
                                     onSelect = onSelectBrowseLanguage,
                                 )
                                 HorizontalDivider(thickness = 0.5.dp, color = NitroColors.SurfaceElevated)
-                                PullToRefreshBox(
-                                    isRefreshing = state.isRefreshingBrowseLive,
-                                    onRefresh = onRefreshLiveChannels,
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                ) {
-                                    when {
-                                        state.isLoadingBrowseLive && state.browseLiveChannels.isEmpty() -> {
-                                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                CircularProgressIndicator(
-                                                    color = NitroColors.TwitchPurpleActive,
-                                                    strokeWidth = 2.dp,
-                                                    modifier = Modifier.size(26.dp),
+                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                    PullToRefreshBox(
+                                        isRefreshing = state.isRefreshingBrowseLive,
+                                        onRefresh = onRefreshLiveChannels,
+                                        modifier = Modifier.fillMaxSize(),
+                                    ) {
+                                        when {
+                                            state.isLoadingBrowseLive && state.browseLiveChannels.isEmpty() -> {
+                                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                    CircularProgressIndicator(
+                                                        color = NitroColors.TwitchPurpleActive,
+                                                        strokeWidth = 2.dp,
+                                                        modifier = Modifier.size(26.dp),
+                                                    )
+                                                }
+                                            }
+
+                                            state.browseLiveChannels.isEmpty() -> {
+                                                BrowseEmptyState(
+                                                    message = state.browseLiveError ?: if (state.selectedBrowseLanguage != BrowseLanguage.All) {
+                                                        "No ${state.selectedBrowseLanguage.label} live channels available."
+                                                    } else {
+                                                        "No live channels available."
+                                                    },
+                                                    onRetry = onRefreshLiveChannels,
                                                 )
                                             }
-                                        }
 
-                                        state.browseLiveChannels.isEmpty() -> {
-                                            BrowseEmptyState(
-                                                message = state.browseLiveError ?: if (state.selectedBrowseLanguage != BrowseLanguage.All) {
-                                                    "No ${state.selectedBrowseLanguage.label} live channels available."
-                                                } else {
-                                                    "No live channels available."
-                                                },
-                                                onRetry = onRefreshLiveChannels,
-                                            )
-                                        }
-
-                                        else -> {
-                                            LazyColumn(
-                                                state = browseLiveListState,
-                                                modifier = Modifier.fillMaxSize(),
-                                                contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp),
-                                            ) {
-                                                itemsIndexed(
-                                                    items = state.browseLiveChannels,
-                                                    key = { _, item -> item.login },
-                                                ) { index, channel ->
-                                                    val isFollowedLocally = channel.login.lowercase() in state.localFavoriteLogins
-                                                    TwitchStreamCard(
-                                                        channel = channel,
-                                                        previewController = previewController,
-                                                        previewState = previewState,
-                                                        longPressPeekEnabled = longPressPreviewEnabled,
-                                                        isFollowing = isFollowedLocally,
-                                                        onToggleFollow = if (isSignedOut) {
-                                                            {
-                                                                onToggleFollow(
+                                            else -> {
+                                                LazyColumn(
+                                                    state = browseLiveListState,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
+                                                ) {
+                                                    itemsIndexed(
+                                                        items = state.browseLiveChannels,
+                                                        key = { _, item -> item.login },
+                                                    ) { index, channel ->
+                                                        val isFollowedLocally = channel.login.lowercase() in state.localFavoriteLogins
+                                                        TwitchStreamCard(
+                                                            channel = channel,
+                                                            previewController = previewController,
+                                                            previewState = previewState,
+                                                            longPressPeekEnabled = longPressPreviewEnabled,
+                                                            isFollowing = isFollowedLocally,
+                                                            onToggleFollow = if (isSignedOut) {
+                                                                {
+                                                                    onToggleFollow(
+                                                                        channel.login,
+                                                                        channel.displayName,
+                                                                        channel.avatarUrl,
+                                                                        channel.isPartner,
+                                                                    )
+                                                                }
+                                                            } else {
+                                                                null
+                                                            },
+                                                            onClick = {
+                                                                onOpenChannel(
                                                                     channel.login,
                                                                     channel.displayName,
+                                                                    channel.broadcasterId,
+                                                                    channel.title,
+                                                                    channel.viewerCount,
                                                                     channel.avatarUrl,
                                                                     channel.isPartner,
                                                                 )
-                                                            }
-                                                        } else {
-                                                            null
-                                                        },
-                                                        onClick = {
-                                                            onOpenChannel(
-                                                                channel.login,
-                                                                channel.displayName,
-                                                                channel.broadcasterId,
-                                                                channel.title,
-                                                                channel.viewerCount,
-                                                                channel.avatarUrl,
-                                                                channel.isPartner,
-                                                            )
-                                                        },
-                                                    )
-                                                    if (index < state.browseLiveChannels.lastIndex) {
-                                                        TwitchStreamCardSeparator()
+                                                            },
+                                                        )
+                                                        if (index < state.browseLiveChannels.lastIndex) {
+                                                            TwitchStreamCardSeparator()
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
+                                    ScrollEdgeFadeOverlay(
+                                        edge = ScrollEdge.Top,
+                                        height = 16.dp,
+                                        modifier = Modifier.align(Alignment.TopCenter),
+                                    )
+                                    ScrollEdgeFadeOverlay(
+                                        edge = ScrollEdge.Bottom,
+                                        height = 104.dp,
+                                        modifier = Modifier.align(Alignment.BottomCenter),
+                                    )
                                 }
                             }
                         }
@@ -739,6 +842,7 @@ private fun BrowseEmptyState(
 @Composable
 private fun BrowseSearchResultsBody(
     state: HomeUiState,
+    bottomContentPadding: Dp = 96.dp,
     onOpenChannel: (String, String, String, String, Long, String, Boolean) -> Unit,
 ) {
     when {
@@ -786,7 +890,7 @@ private fun BrowseSearchResultsBody(
             val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 16.dp + imeBottom),
+                contentPadding = PaddingValues(bottom = maxOf(bottomContentPadding, 16.dp + imeBottom)),
             ) {
                 items(
                     items = state.searchResults,
