@@ -42,6 +42,9 @@ object NitroColors {
     val LiveRed = Color(0xFFD82F20)
     val LiveBadgeCrimson = Color(0xFFD93427)
 
+    /** High-contrast dark-mode coral red for inline validation & destructive action labels. */
+    val ErrorText = Color(0xFFFF7A7A)
+
     /** Translucent scrims used strictly on player HUD and stream thumbnail badges. */
     val HudScrim = Color(0x73000000)
     val HudSurface = Color(0xCC18181B)

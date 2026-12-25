@@ -3,6 +3,7 @@ package com.twitchnitro.app.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,12 +23,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -37,6 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,24 +65,35 @@ import com.twitchnitro.app.ui.components.formatViewerCount
 import com.twitchnitro.app.ui.theme.NitroColors
 
 /**
- * Official Twitch Browse screen parity (real working features only):
+ * Official Twitch Browse screen:
  * - Top full-width 40dp rounded-8dp `#34343A` search bar
- * - Left-aligned purple active `Live Channels` tab with `#772CE8` underline
- * - Full-width 16:9 Live Channel cards (`LIVE` crimson top-left rect, `<count> Viewers` bottom-left)
- * - Live search results list when user enters a query (>=2 chars).
+ * - Tabs: `Categories` (default, 3-column 3:4 box-art grid with real drill-down) | `Live Channels`
+ * - Consistent `TwitchStreamCard` style across Live Channels & Category detail.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowseScreen(
     state: HomeUiState,
+    onSelectBrowseTab: (BrowseTab) -> Unit,
+    onRefreshCategories: () -> Unit,
+    onOpenCategory: (String) -> Unit,
+    onRefreshCategoryStreams: () -> Unit,
+    onClearCategory: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
-    onRefresh: () -> Unit,
+    onRefreshLiveChannels: () -> Unit,
     onOpenChannel: (login: String, displayName: String, broadcasterId: String, title: String, viewerCount: Long, avatarUrl: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
     val hasSearchQuery = state.searchQuery.isNotEmpty()
+    val hasSelectedCategory = state.selectedBrowseCategory != null && !hasSearchQuery
 
+    // Priority order (innermost/last-composed runs first):
+    // 1. Category drill-down -> closes category filter back to Categories grid
+    // 2. Active search query -> clears search query back to Browse
+    BackHandler(enabled = hasSelectedCategory) {
+        onClearCategory()
+    }
     BackHandler(enabled = hasSearchQuery) {
         focusManager.clearFocus()
         onSearchQueryChange("")
@@ -84,7 +105,7 @@ fun BrowseScreen(
             .background(NitroColors.Background)
             .statusBarsPadding(),
     ) {
-        // Official Twitch Browse Search Bar: 16dp H margin, 40dp height, 8dp radius, #34343A fill
+        // Full-width Browse Search Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -140,94 +161,235 @@ fun BrowseScreen(
             }
         }
 
-        if (!hasSearchQuery) {
-            // Left-aligned Browse Tab Bar ("Live Channels" active with Twitch purple text & underline, no full divider)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                Column(
-                    modifier = Modifier.width(IntrinsicSize.Max),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = "Live Channels",
-                        color = NitroColors.TwitchPurpleActive,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.5.dp)
-                            .clip(RoundedCornerShape(1.5.dp))
-                            .background(NitroColors.TwitchPurpleUnderline),
+        when {
+            hasSearchQuery -> {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    BrowseSearchResultsBody(
+                        state = state,
+                        onOpenChannel = onOpenChannel,
                     )
                 }
             }
-        }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (hasSearchQuery) {
-                BrowseSearchResultsBody(
-                    state = state,
-                    onOpenChannel = onOpenChannel,
-                )
-            } else {
-                PullToRefreshBox(
-                    isRefreshing = state.isRefreshing,
-                    onRefresh = onRefresh,
-                    modifier = Modifier.fillMaxSize(),
+            hasSelectedCategory -> {
+                val categoryName = state.selectedBrowseCategory.orEmpty()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 4.dp, end = 8.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    when {
-                        state.isLoading && state.channels.isEmpty() -> {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(
-                                    color = NitroColors.TwitchPurpleActive,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(26.dp),
-                                )
-                            }
-                        }
+                    IconButton(onClick = onClearCategory) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back to categories",
+                            tint = NitroColors.TextPrimary,
+                        )
+                    }
+                    Text(
+                        text = categoryName,
+                        color = NitroColors.TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onClearCategory) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close category filter",
+                            tint = NitroColors.TextSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = NitroColors.SurfaceElevated)
 
-                        state.channels.isEmpty() -> {
-                            Box(
-                                modifier = Modifier.fillMaxSize().padding(32.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = state.errorMessage ?: "No live channels available.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = NitroColors.TextSecondary,
-                                )
-                            }
-                        }
-
-                        else -> {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(top = 16.dp, bottom = 16.dp),
-                            ) {
-                                items(
-                                    items = state.channels,
-                                    key = { it.login },
-                                ) { channel ->
-                                    TwitchBrowseLiveChannelCard(
-                                        channel = channel,
-                                        onClick = {
-                                            onOpenChannel(
-                                                channel.login,
-                                                channel.displayName,
-                                                channel.broadcasterId,
-                                                channel.title,
-                                                channel.viewerCount,
-                                                channel.avatarUrl,
-                                            )
-                                        },
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    PullToRefreshBox(
+                        isRefreshing = state.isRefreshingCategoryStreams,
+                        onRefresh = onRefreshCategoryStreams,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        when {
+                            state.isLoadingCategoryStreams && state.categoryStreams.isEmpty() -> {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(
+                                        color = NitroColors.TwitchPurpleActive,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(26.dp),
                                     )
+                                }
+                            }
+
+                            state.categoryStreams.isEmpty() -> {
+                                BrowseEmptyState(
+                                    message = state.categoryStreamsError ?: "No live channels in $categoryName.",
+                                    onRetry = onRefreshCategoryStreams,
+                                )
+                            }
+
+                            else -> {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp),
+                                ) {
+                                    itemsIndexed(
+                                        items = state.categoryStreams,
+                                        key = { _, item -> item.login },
+                                    ) { index, channel ->
+                                        TwitchStreamCard(
+                                            channel = channel,
+                                            onClick = {
+                                                onOpenChannel(
+                                                    channel.login,
+                                                    channel.displayName,
+                                                    channel.broadcasterId,
+                                                    channel.title,
+                                                    channel.viewerCount,
+                                                    channel.avatarUrl,
+                                                )
+                                            },
+                                        )
+                                        if (index < state.categoryStreams.lastIndex) {
+                                            TwitchStreamCardSeparator()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                // Left-aligned Browse Tabs: Categories (default) | Live Channels
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    BrowseUnderlineTab(
+                        label = "Categories",
+                        selected = state.activeBrowseTab == BrowseTab.Categories,
+                        onClick = { onSelectBrowseTab(BrowseTab.Categories) },
+                    )
+                    BrowseUnderlineTab(
+                        label = "Live Channels",
+                        selected = state.activeBrowseTab == BrowseTab.LiveChannels,
+                        onClick = { onSelectBrowseTab(BrowseTab.LiveChannels) },
+                    )
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (state.activeBrowseTab) {
+                        BrowseTab.Categories -> {
+                            PullToRefreshBox(
+                                isRefreshing = state.isRefreshingCategories,
+                                onRefresh = onRefreshCategories,
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                when {
+                                    state.isLoadingCategories && state.categories.isEmpty() -> {
+                                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator(
+                                                color = NitroColors.TwitchPurpleActive,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(26.dp),
+                                            )
+                                        }
+                                    }
+
+                                    state.categories.isEmpty() -> {
+                                        BrowseEmptyState(
+                                            message = state.categoriesError ?: "No categories available.",
+                                            onRetry = onRefreshCategories,
+                                        )
+                                    }
+
+                                    else -> {
+                                        LazyVerticalGrid(
+                                            columns = GridCells.Fixed(3),
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentPadding = PaddingValues(
+                                                start = 16.dp,
+                                                end = 16.dp,
+                                                top = 14.dp,
+                                                bottom = 24.dp,
+                                            ),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                                        ) {
+                                            items(
+                                                items = state.categories,
+                                                key = { it.id.ifBlank { it.name } },
+                                            ) { category ->
+                                                TwitchCategoryGridCard(
+                                                    category = category,
+                                                    onClick = { onOpenCategory(category.name) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        BrowseTab.LiveChannels -> {
+                            PullToRefreshBox(
+                                isRefreshing = state.isRefreshing,
+                                onRefresh = onRefreshLiveChannels,
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                when {
+                                    state.isLoading && state.channels.isEmpty() -> {
+                                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator(
+                                                color = NitroColors.TwitchPurpleActive,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(26.dp),
+                                            )
+                                        }
+                                    }
+
+                                    state.channels.isEmpty() -> {
+                                        BrowseEmptyState(
+                                            message = state.errorMessage ?: "No live channels available.",
+                                            onRetry = onRefreshLiveChannels,
+                                        )
+                                    }
+
+                                    else -> {
+                                        LazyColumn(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentPadding = PaddingValues(top = 14.dp, bottom = 20.dp),
+                                        ) {
+                                            itemsIndexed(
+                                                items = state.channels,
+                                                key = { _, item -> item.login },
+                                            ) { index, channel ->
+                                                TwitchStreamCard(
+                                                    channel = channel,
+                                                    onClick = {
+                                                        onOpenChannel(
+                                                            channel.login,
+                                                            channel.displayName,
+                                                            channel.broadcasterId,
+                                                            channel.title,
+                                                            channel.viewerCount,
+                                                            channel.avatarUrl,
+                                                        )
+                                                    },
+                                                )
+                                                if (index < state.channels.lastIndex) {
+                                                    TwitchStreamCardSeparator()
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -238,124 +400,150 @@ fun BrowseScreen(
     }
 }
 
-/**
- * Official Twitch Browse -> Live Channels card anatomy (`04_browse_live_channels.png`):
- * - Edge-to-edge 16:9 thumbnail (`0dp` padding, `0dp` radius)
- * - Top-left solid crimson `#D93427` `"LIVE"` badge (`4dp` radius, bold all-caps)
- * - Bottom-left dark scrim `"<count> Viewers"` badge (`4dp` radius)
- * - Below thumbnail: 38dp avatar + vertical stack (Bold channel name, 1-line title, plain category text).
- */
 @Composable
-private fun TwitchBrowseLiveChannelCard(
-    channel: LiveChannelUi,
+private fun BrowseUnderlineTab(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Column(
+        modifier = Modifier
+            .width(IntrinsicSize.Max)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) NitroColors.TwitchPurpleActive else NitroColors.TextPrimary,
+            fontSize = 15.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp)
+                .clip(RoundedCornerShape(1.5.dp))
+                .background(if (selected) NitroColors.TwitchPurpleUnderline else Color.Transparent),
+        )
+    }
+}
+
+@Composable
+private fun TwitchCategoryGridCard(
+    category: CategoryUi,
     onClick: () -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(bottom = 18.dp),
+            .clickable(onClick = onClick),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 9f)
+                .aspectRatio(3f / 4f)
+                .clip(RoundedCornerShape(6.dp))
                 .background(NitroColors.Surface),
         ) {
-            if (channel.thumbnailUrl.isNotBlank()) {
+            if (category.boxArtUrl.isNotBlank()) {
                 AsyncImage(
-                    model = channel.thumbnailUrl,
-                    contentDescription = "${channel.displayName} stream preview",
+                    model = category.boxArtUrl,
+                    contentDescription = "${category.name} box art",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-
-            // Top-left solid crimson "LIVE" badge
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(top = 8.dp, start = 8.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(NitroColors.LiveBadgeCrimson)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = category.name,
+            color = NitroColors.TextPrimary,
+            fontSize = 13.5.sp,
+            lineHeight = 17.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            LiveDot(size = 6.dp)
+            Text(
+                text = "${formatViewerCount(category.viewersCount)} Viewers",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    color = NitroColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Normal,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (category.tags.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(5.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    text = "LIVE",
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.3.sp,
-                )
-            }
-
-            // Bottom-left dark scrim "<count> Viewers" badge
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 8.dp, bottom = 8.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(NitroColors.BadgeScrim)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = "${formatViewerCount(channel.viewerCount)} Viewers",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    lineHeight = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                )
+                category.tags.take(2).forEach { tag ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(NitroColors.ChipSurface)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = tag,
+                            color = NitroColors.TextSecondary,
+                            fontSize = 10.5.sp,
+                            lineHeight = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
+    }
+}
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.Top,
+@Composable
+private fun BrowseEmptyState(
+    message: String,
+    onRetry: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = NitroColors.TextSecondary,
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        Button(
+            onClick = onRetry,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = NitroColors.SurfaceElevated,
+                contentColor = NitroColors.TextPrimary,
+            ),
+            shape = RoundedCornerShape(20.dp),
         ) {
-            ChannelAvatar(
-                displayName = channel.displayName,
-                avatarUrl = channel.avatarUrl,
-                size = 38.dp,
+            Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
             )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = channel.displayName,
-                    color = NitroColors.TextPrimary,
-                    fontSize = 16.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (channel.title.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = channel.title,
-                        color = NitroColors.TextPrimary,
-                        fontSize = 14.sp,
-                        lineHeight = 18.sp,
-                        fontWeight = FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (channel.gameName.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = channel.gameName,
-                        color = Color(0xFFD4D4DC),
-                        fontSize = 14.sp,
-                        lineHeight = 18.sp,
-                        fontWeight = FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Retry")
         }
     }
 }

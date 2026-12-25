@@ -12,6 +12,17 @@ val keystoreProps = Properties().apply {
     }
 }
 
+val localPropsFile = rootProject.file("local.properties")
+val localProps = Properties().apply {
+    if (localPropsFile.exists()) {
+        localPropsFile.inputStream().use(::load)
+    }
+}
+val defaultTwitchClientId = localProps.getProperty("TWITCH_CLIENT_ID", "")
+    .trim()
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 android {
     namespace = "com.twitchnitro.app"
     compileSdk {
@@ -25,7 +36,9 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0-rc1"
+
+        buildConfigField("String", "DEFAULT_TWITCH_CLIENT_ID", "\"$defaultTwitchClientId\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -66,6 +79,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

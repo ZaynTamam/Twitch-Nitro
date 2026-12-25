@@ -51,6 +51,7 @@ import com.twitchnitro.app.player.VideoPlayerEngine
 import com.twitchnitro.app.ui.components.MainNavTab
 import com.twitchnitro.app.ui.components.NitroBottomNavBar
 import com.twitchnitro.app.ui.screens.BrowseScreen
+import com.twitchnitro.app.ui.screens.BrowseTab
 import com.twitchnitro.app.ui.screens.FeedTab
 import com.twitchnitro.app.ui.screens.HomeScreen
 import com.twitchnitro.app.ui.screens.HomeViewModel
@@ -318,6 +319,7 @@ private fun TwitchNitroRoot(
                             MainNavTab.Home -> HomeScreen(
                                 state = homeState,
                                 onSelectTab = homeVm::selectTab,
+                                onSelectHomeCategory = homeVm::selectHomeCategory,
                                 onRefresh = { homeVm.refreshFeed(isPullToRefresh = true) },
                                 onOpenLogin = { selectedNavTab = MainNavTab.Profile },
                                 onOpenChannel = openChannel,
@@ -325,8 +327,15 @@ private fun TwitchNitroRoot(
 
                             MainNavTab.Browse -> BrowseScreen(
                                 state = homeState,
+                                onSelectBrowseTab = homeVm::selectBrowseTab,
+                                onRefreshCategories = { homeVm.refreshCategories(isPullToRefresh = true) },
+                                onOpenCategory = homeVm::openBrowseCategory,
+                                onRefreshCategoryStreams = {
+                                    homeVm.refreshSelectedBrowseCategory(isPullToRefresh = true)
+                                },
+                                onClearCategory = homeVm::clearBrowseCategory,
                                 onSearchQueryChange = homeVm::onSearchQueryChanged,
-                                onRefresh = {
+                                onRefreshLiveChannels = {
                                     if (homeState.activeTab != FeedTab.TopLive) {
                                         homeVm.selectTab(FeedTab.TopLive)
                                     } else {
@@ -380,8 +389,14 @@ private fun TwitchNitroRoot(
                         selectedTab = selectedNavTab,
                         onSelectTab = { tab ->
                             selectedNavTab = tab
-                            if (tab == MainNavTab.Browse && homeState.activeTab != FeedTab.TopLive && homeState.searchQuery.isEmpty()) {
-                                homeVm.selectTab(FeedTab.TopLive)
+                            if (tab == MainNavTab.Browse) {
+                                homeVm.ensureCategoriesLoaded()
+                                if (homeState.activeBrowseTab == BrowseTab.LiveChannels &&
+                                    homeState.activeTab != FeedTab.TopLive &&
+                                    homeState.searchQuery.isEmpty()
+                                ) {
+                                    homeVm.selectTab(FeedTab.TopLive)
+                                }
                             }
                         },
                     )

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import uniffi.twitch_ffi.FfiCategory
 import uniffi.twitch_ffi.FfiChannelSearchItem
 import uniffi.twitch_ffi.FfiLiveChannel
 
@@ -22,6 +23,20 @@ enum class FeedTab {
     Following,
     TopLive,
 }
+
+enum class BrowseTab {
+    Categories,
+    LiveChannels,
+}
+
+@Immutable
+data class CategoryUi(
+    val id: String,
+    val name: String,
+    val boxArtUrl: String,
+    val viewersCount: Long,
+    val tags: List<String>,
+)
 
 @Immutable
 data class LiveChannelUi(
@@ -60,11 +75,22 @@ data class LoginFlowState(
 @Immutable
 data class HomeUiState(
     val activeTab: FeedTab = FeedTab.TopLive,
+    val selectedHomeCategory: String? = null,
     val credentials: StoredCredentials? = null,
     val channels: List<LiveChannelUi> = emptyList(),
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
+    val activeBrowseTab: BrowseTab = BrowseTab.Categories,
+    val categories: List<CategoryUi> = emptyList(),
+    val isLoadingCategories: Boolean = false,
+    val isRefreshingCategories: Boolean = false,
+    val categoriesError: String? = null,
+    val selectedBrowseCategory: String? = null,
+    val categoryStreams: List<LiveChannelUi> = emptyList(),
+    val isLoadingCategoryStreams: Boolean = false,
+    val isRefreshingCategoryStreams: Boolean = false,
+    val categoryStreamsError: String? = null,
     val isSearchActive: Boolean = false,
     val searchQuery: String = "",
     val isSearching: Boolean = false,
@@ -80,12 +106,16 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
 
     private var feedJob: Job? = null
     private var searchJob: Job? = null
+    private var categoriesJob: Job? = null
+    private var categoryStreamsJob: Job? = null
 
     init {
         viewModelScope.launch {
-            val savedClientId = repo.loadSavedClientId()
-            _uiState.update {
-                it.copy(loginFlow = it.loginFlow.copy(clientIdInput = savedClientId))
+            if (!NitroRepository.hasDefaultClientId()) {
+                val savedClientId = repo.loadSavedClientId()
+                _uiState.update {
+                    it.copy(loginFlow = it.loginFlow.copy(clientIdInput = savedClientId))
+                }
             }
         }
         viewModelScope.launch {
@@ -109,8 +139,148 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
 
     fun selectTab(tab: FeedTab) {
         if (_uiState.value.activeTab == tab) return
-        _uiState.update { it.copy(activeTab = tab, errorMessage = null) }
+        _uiState.update {
+            it.copy(
+                activeTab = tab,
+                selectedHomeCategory = null,
+                errorMessage = null,
+            )
+        }
         refreshFeed(isPullToRefresh = false)
+    }
+
+    fun selectHomeCategory(category: String?) {
+        _uiState.update { it.copy(selectedHomeCategory = category) }
+    }
+
+    fun selectBrowseTab(tab: BrowseTab) {
+        _uiState.update {
+            it.copy(
+                activeBrowseTab = tab,
+                selectedBrowseCategory = if (tab == BrowseTab.LiveChannels) null else it.selectedBrowseCategory,
+            )
+        }
+        if (tab == BrowseTab.Categories) {
+            ensureCategoriesLoaded()
+        } else if (_uiState.value.activeTab != FeedTab.TopLive) {
+            selectTab(FeedTab.TopLive)
+        }
+    }
+
+    fun ensureCategoriesLoaded() {
+        val state = _uiState.value
+        if (state.categories.isNotEmpty() || state.isLoadingCategories) return
+        refreshCategories(isPullToRefresh = false)
+    }
+
+    fun refreshCategories(isPullToRefresh: Boolean = true) {
+        categoriesJob?.cancel()
+        categoriesJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingCategories = !isPullToRefresh && it.categories.isEmpty(),
+                    isRefreshingCategories = isPullToRefresh,
+                    categoriesError = null,
+                )
+            }
+            try {
+                suspendRunCatching { repo.fetchTopCategories(30u) }
+                    .fold(
+                        onSuccess = { list ->
+                            _uiState.update {
+                                it.copy(
+                                    categories = list.map(::toCategoryUi),
+                                    isLoadingCategories = false,
+                                    isRefreshingCategories = false,
+                                    categoriesError = null,
+                                )
+                            }
+                        },
+                        onFailure = { err ->
+                            _uiState.update {
+                                it.copy(
+                                    isLoadingCategories = false,
+                                    isRefreshingCategories = false,
+                                    categoriesError = err.message ?: "Unable to load categories",
+                                )
+                            }
+                        },
+                    )
+            } finally {
+                _uiState.update { it.copy(isRefreshingCategories = false) }
+            }
+        }
+    }
+
+    fun openBrowseCategory(categoryName: String) {
+        val trimmed = categoryName.trim()
+        if (trimmed.isEmpty()) return
+        _uiState.update {
+            it.copy(
+                activeBrowseTab = BrowseTab.Categories,
+                selectedBrowseCategory = trimmed,
+                categoryStreams = emptyList(),
+                categoryStreamsError = null,
+            )
+        }
+        refreshSelectedBrowseCategory(isPullToRefresh = false)
+    }
+
+    fun refreshSelectedBrowseCategory(isPullToRefresh: Boolean = true) {
+        val categoryName = _uiState.value.selectedBrowseCategory ?: return
+        categoryStreamsJob?.cancel()
+        categoryStreamsJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingCategoryStreams = !isPullToRefresh && it.categoryStreams.isEmpty(),
+                    isRefreshingCategoryStreams = isPullToRefresh,
+                    categoryStreamsError = null,
+                )
+            }
+            try {
+                val result = suspendRunCatching { repo.fetchLiveStreamsByCategory(categoryName, 30u) }
+                if (_uiState.value.selectedBrowseCategory != categoryName) return@launch
+                result.fold(
+                    onSuccess = { list ->
+                        _uiState.update {
+                            it.copy(
+                                categoryStreams = list.map(::toUi),
+                                isLoadingCategoryStreams = false,
+                                isRefreshingCategoryStreams = false,
+                                categoryStreamsError = null,
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(
+                                isLoadingCategoryStreams = false,
+                                isRefreshingCategoryStreams = false,
+                                categoryStreamsError = err.message ?: "Unable to load category streams",
+                            )
+                        }
+                    },
+                )
+            } finally {
+                if (_uiState.value.selectedBrowseCategory == categoryName) {
+                    _uiState.update { it.copy(isRefreshingCategoryStreams = false) }
+                }
+            }
+        }
+    }
+
+    fun clearBrowseCategory() {
+        categoryStreamsJob?.cancel()
+        categoryStreamsJob = null
+        _uiState.update {
+            it.copy(
+                selectedBrowseCategory = null,
+                categoryStreams = emptyList(),
+                isLoadingCategoryStreams = false,
+                isRefreshingCategoryStreams = false,
+                categoryStreamsError = null,
+            )
+        }
     }
 
     fun refreshFeed(isPullToRefresh: Boolean = true) {
@@ -137,9 +307,13 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                 if (_uiState.value.activeTab != tab) return@launch
                 result.fold(
                     onSuccess = { list ->
-                        _uiState.update {
-                            it.copy(
-                                channels = list.map(::toUi),
+                        val mapped = list.map(::toUi)
+                        _uiState.update { state ->
+                            val keepSelected = state.selectedHomeCategory != null &&
+                                mapped.any { it.gameName == state.selectedHomeCategory }
+                            state.copy(
+                                channels = mapped,
+                                selectedHomeCategory = if (keepSelected) state.selectedHomeCategory else null,
                                 isLoading = false,
                                 isRefreshing = false,
                                 errorMessage = null,
@@ -214,7 +388,11 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
 
     fun openLoginSheet() {
         viewModelScope.launch {
-            val hint = _uiState.value.loginFlow.clientIdInput.ifBlank { repo.loadSavedClientId() }
+            val hint = if (NitroRepository.hasDefaultClientId()) {
+                ""
+            } else {
+                _uiState.value.loginFlow.clientIdInput.ifBlank { repo.loadSavedClientId() }
+            }
             _uiState.update {
                 it.copy(
                     loginFlow = it.loginFlow.copy(
@@ -249,10 +427,10 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
     }
 
     fun startPkceSignIn() {
-        val clientId = _uiState.value.loginFlow.clientIdInput.trim()
+        val clientId = NitroRepository.resolveEffectiveClientId(_uiState.value.loginFlow.clientIdInput)
         if (clientId.isEmpty()) {
             _uiState.update {
-                it.copy(loginFlow = it.loginFlow.copy(errorText = "Enter your Twitch Client ID"))
+                it.copy(loginFlow = it.loginFlow.copy(errorText = "Enter your Twitch Client ID to continue."))
             }
             return
         }
@@ -396,6 +574,14 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
         isLive = c.isLive,
         thumbnailUrl = c.thumbnailUrl,
         viewerCount = c.viewerCount.toLong(),
+    )
+
+    private fun toCategoryUi(c: FfiCategory): CategoryUi = CategoryUi(
+        id = c.id,
+        name = c.name,
+        boxArtUrl = c.boxArtUrl,
+        viewersCount = c.viewersCount.toLong(),
+        tags = c.tags,
     )
 
     class Factory(private val repo: NitroRepository) : ViewModelProvider.Factory {

@@ -5,9 +5,9 @@ use std::time::Duration;
 use twitch_core::error::CoreError;
 use twitch_core::irc::{ChatAuth, ChatSessionHandle};
 use twitch_core::models::{
-    AuthSession, AuthUser, ChannelSearchItem, ChatBadge, ChatConnectionState, ChatEvent,
-    ChatMessage, ChatSegment, DeviceCodeChallenge, EmoteProvider, LiveChannel, PkceAuthRequest,
-    ResolvedStream, StreamVariant,
+    AuthSession, AuthUser, CategoryInfo, ChannelSearchItem, ChatBadge, ChatConnectionState,
+    ChatEvent, ChatMessage, ChatSegment, DeviceCodeChallenge, EmoteProvider, LiveChannel,
+    PkceAuthRequest, ResolvedStream, StreamVariant,
 };
 use twitch_core::TwitchCore;
 
@@ -128,6 +128,15 @@ pub struct FfiChannelSearchItem {
     pub is_live: bool,
     pub thumbnail_url: String,
     pub viewer_count: u64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiCategory {
+    pub id: String,
+    pub name: String,
+    pub box_art_url: String,
+    pub viewers_count: u64,
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -317,6 +326,23 @@ impl NitroClient {
         Ok(list.into_iter().map(Into::into).collect())
     }
 
+    pub async fn get_top_categories(&self, limit: u32) -> Result<Vec<FfiCategory>, FfiError> {
+        let list = self.core.get_top_categories(limit).await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn get_live_streams_by_category(
+        &self,
+        category_name: String,
+        limit: u32,
+    ) -> Result<Vec<FfiLiveChannel>, FfiError> {
+        let list = self
+            .core
+            .get_live_streams_by_category(&category_name, limit)
+            .await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
     pub async fn search_channels(
         &self,
         query: String,
@@ -490,6 +516,18 @@ impl From<ChannelSearchItem> for FfiChannelSearchItem {
             is_live: v.is_live,
             thumbnail_url: v.thumbnail_url,
             viewer_count: v.viewer_count,
+        }
+    }
+}
+
+impl From<CategoryInfo> for FfiCategory {
+    fn from(v: CategoryInfo) -> Self {
+        Self {
+            id: v.id,
+            name: v.name,
+            box_art_url: v.box_art_url,
+            viewers_count: v.viewers_count,
+            tags: v.tags,
         }
     }
 }

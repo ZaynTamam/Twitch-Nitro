@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
@@ -57,6 +58,7 @@ fun NitroBottomNavBar(
             .fillMaxWidth()
             .background(NitroColors.Background)
             .navigationBarsPadding()
+            .padding(horizontal = 24.dp)
             .height(56.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

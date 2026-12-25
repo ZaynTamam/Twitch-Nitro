@@ -19,8 +19,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -63,12 +66,22 @@ import com.twitchnitro.app.ui.theme.NitroColors
 fun HomeScreen(
     state: HomeUiState,
     onSelectTab: (FeedTab) -> Unit,
+    onSelectHomeCategory: (String?) -> Unit,
     onRefresh: () -> Unit,
     onOpenLogin: () -> Unit,
     onOpenChannel: (login: String, displayName: String, broadcasterId: String, title: String, viewerCount: Long, avatarUrl: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val feedListState = rememberLazyListState()
+    val categoryChips = remember(state.channels) { deriveHomeCategoryChips(state.channels) }
+    val filteredChannels = remember(state.channels, state.selectedHomeCategory) {
+        val selected = state.selectedHomeCategory
+        if (selected == null) {
+            state.channels
+        } else {
+            state.channels.filter { it.gameName == selected }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -80,6 +93,18 @@ fun HomeScreen(
             activeTab = state.activeTab,
             onSelectTab = onSelectTab,
         )
+
+        if (categoryChips.size > 1) {
+            HomeCategoryFilterChipsRow(
+                categories = categoryChips,
+                selectedCategory = state.selectedHomeCategory,
+                onSelectCategory = onSelectHomeCategory,
+            )
+        } else {
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+
+        HorizontalDivider(thickness = 0.5.dp, color = NitroColors.SurfaceElevated)
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             PullToRefreshBox(
@@ -119,7 +144,7 @@ fun HomeScreen(
                         )
                     }
 
-                    state.channels.isEmpty() -> {
+                    filteredChannels.isEmpty() -> {
                         HomeEmptyStatusBlock(
                             message = if (state.activeTab == FeedTab.Following) {
                                 "No followed channels live."
@@ -136,13 +161,13 @@ fun HomeScreen(
                         LazyColumn(
                             state = feedListState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
+                            contentPadding = PaddingValues(top = 6.dp, bottom = 18.dp),
                         ) {
                             itemsIndexed(
-                                items = state.channels,
+                                items = filteredChannels,
                                 key = { _, item -> item.login },
                             ) { index, channel ->
-                                TwitchHomeStreamCard(
+                                TwitchStreamCard(
                                     channel = channel,
                                     onClick = {
                                         onOpenChannel(
@@ -155,21 +180,8 @@ fun HomeScreen(
                                         )
                                     },
                                 )
-                                if (index < state.channels.lastIndex) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(34.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(64.dp)
-                                                .height(2.dp)
-                                                .clip(RoundedCornerShape(1.dp))
-                                                .background(NitroColors.HairlineStrong),
-                                        )
-                                    }
+                                if (index < filteredChannels.lastIndex) {
+                                    TwitchStreamCardSeparator()
                                 }
                             }
                         }
@@ -181,10 +193,88 @@ fun HomeScreen(
 }
 
 /**
- * Matches official Twitch Home top tabs (`Following` | `Live`):
- * Left-aligned (`20dp` start), `24dp` gap, `19sp` SemiBold off-white text,
- * exact label-width `2dp` `#EFEFF1` underline indicator.
+ * Derives unique category filter chips from loaded streams, sorted by frequency descending,
+ * then aggregate viewer count descending, capped to keep the chip bar scannable.
  */
+internal fun deriveHomeCategoryChips(channels: List<LiveChannelUi>): List<String> {
+    if (channels.isEmpty()) return emptyList()
+    data class Acc(var count: Int = 0, var totalViewers: Long = 0L)
+    val stats = LinkedHashMap<String, Acc>()
+    for (ch in channels) {
+        val name = ch.gameName.trim()
+        if (name.isEmpty()) continue
+        val acc = stats.getOrPut(name) { Acc() }
+        acc.count += 1
+        acc.totalViewers += ch.viewerCount
+    }
+    return stats.entries
+        .sortedWith(
+            compareByDescending<Map.Entry<String, Acc>> { it.value.count }
+                .thenByDescending { it.value.totalViewers }
+                .thenBy { it.key },
+        )
+        .take(12)
+        .map { it.key }
+}
+
+@Composable
+private fun HomeCategoryFilterChipsRow(
+    categories: List<String>,
+    selectedCategory: String?,
+    onSelectCategory: (String?) -> Unit,
+) {
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        item(key = "__all__") {
+            CategoryFilterPill(
+                label = "All",
+                selected = selectedCategory == null,
+                onClick = { onSelectCategory(null) },
+            )
+        }
+        items(items = categories, key = { it }) { category ->
+            CategoryFilterPill(
+                label = category,
+                selected = selectedCategory == category,
+                onClick = {
+                    onSelectCategory(if (selectedCategory == category) null else category)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CategoryFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(CircleShape)
+            .background(if (selected) Color.White else NitroColors.ChipSurface)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) NitroColors.Background else NitroColors.TextPrimary,
+            fontSize = 13.5.sp,
+            lineHeight = 16.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
 @Composable
 private fun TwitchHomeTabsBar(
     activeTab: FeedTab,
@@ -194,7 +284,7 @@ private fun TwitchHomeTabsBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(NitroColors.Background)
-            .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+            .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(24.dp),
     ) {
@@ -244,14 +334,14 @@ private fun HomeUnderlineTab(
 }
 
 /**
- * Official Twitch Home Live full-width edge-to-edge 16:9 stream card:
- * - Edge-to-edge 16:9 thumbnail (`0dp` horizontal padding, `0dp` radius)
- * - Top-right frosted `Live` pill with red dot `#D82F20`
- * - Bottom-left frosted `<count> viewers` pill
- * - Below thumbnail: 32dp avatar + bold channel name, title, and `#242429` category chip with icon.
+ * Unified Twitch-modern stream card shared across Home, Browse -> Live Channels,
+ * and Browse -> Category detail for consistent badges and rhythm:
+ * - Full-width edge-to-edge 1.52:1 (~16:10.5) preview thumbnail (`ContentScale.Crop`)
+ * - Top-right frosted `● Live` pill + bottom-left frosted `<count> viewers` pill
+ * - 32dp avatar + bold channel name, crisp 1-line title, and `#242429` category chip.
  */
 @Composable
-private fun TwitchHomeStreamCard(
+internal fun TwitchStreamCard(
     channel: LiveChannelUi,
     onClick: () -> Unit,
 ) {
@@ -263,7 +353,7 @@ private fun TwitchHomeStreamCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 9f)
+                .aspectRatio(1.52f)
                 .background(NitroColors.Surface),
         ) {
             if (channel.thumbnailUrl.isNotBlank()) {
@@ -343,20 +433,20 @@ private fun TwitchHomeStreamCard(
             }
 
             if (channel.title.isNotBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(5.dp))
                 Text(
                     text = channel.title,
                     color = NitroColors.TextPrimary,
                     fontSize = 14.sp,
                     lineHeight = 19.sp,
                     fontWeight = FontWeight.Normal,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
 
             if (channel.gameName.isNotBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(7.dp))
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(5.dp))
@@ -383,6 +473,24 @@ private fun TwitchHomeStreamCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun TwitchStreamCardSeparator() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(28.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(64.dp)
+                .height(2.dp)
+                .clip(RoundedCornerShape(1.dp))
+                .background(NitroColors.HairlineStrong),
+        )
     }
 }
 
@@ -498,7 +606,7 @@ private fun HomeEmptyStatusBlock(
                     containerColor = if (isPrimaryAction) NitroColors.TwitchPurplePrimary else NitroColors.SurfaceElevated,
                     contentColor = Color.White,
                 ),
-                shape = RoundedCornerShape(6.dp),
+                shape = CircleShape,
             ) {
                 if (!isPrimaryAction) {
                     Icon(

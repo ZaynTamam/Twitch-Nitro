@@ -45,6 +45,7 @@ fun LoginSheet(
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val hasDefaultClientId = NitroRepository.hasDefaultClientId()
 
     LaunchedEffect(state.pendingAuthorizeUrl) {
         val url = state.pendingAuthorizeUrl ?: return@LaunchedEffect
@@ -107,52 +108,64 @@ fun LoginSheet(
                     }
                 }
             } else {
-                Text(
-                    text = "Uses OAuth 2.0 Authorization Code with PKCE (Public client, no client secret). Register the redirect URI below in your Twitch Developer Console app.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = NitroColors.TextSecondary,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(NitroColors.Background, RoundedCornerShape(8.dp))
-                        .border(0.5.dp, NitroColors.Hairline, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
+                if (hasDefaultClientId) {
                     Text(
-                        text = "Redirect URI",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = NitroColors.TextMuted,
+                        text = "Sign in with your Twitch account to sync Following and chat with communities.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NitroColors.TextSecondary,
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
+                } else {
                     Text(
-                        text = NitroRepository.OAUTH_REDIRECT_URI,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        color = NitroColors.TextPrimary,
+                        text = "Uses OAuth 2.0 Authorization Code with PKCE (Public client, no client secret). Register the redirect URI below in your Twitch Developer Console app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NitroColors.TextSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(NitroColors.Background, RoundedCornerShape(8.dp))
+                            .border(0.5.dp, NitroColors.Hairline, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = "Redirect URI",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NitroColors.TextSecondary,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = NitroRepository.OAUTH_REDIRECT_URI,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            color = NitroColors.TextPrimary,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    OutlinedTextField(
+                        value = state.clientIdInput,
+                        onValueChange = onClientIdChange,
+                        label = { Text("Twitch Client ID") },
+                        isError = state.errorText != null,
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = NitroColors.TwitchPurpleActive,
+                            unfocusedBorderColor = NitroColors.HairlineStrong,
+                            errorBorderColor = NitroColors.ErrorText,
+                            focusedTextColor = NitroColors.TextPrimary,
+                            unfocusedTextColor = NitroColors.TextPrimary,
+                            focusedLabelColor = NitroColors.TwitchPurpleActive,
+                            unfocusedLabelColor = NitroColors.TextSecondary,
+                            errorLabelColor = NitroColors.ErrorText,
+                            cursorColor = NitroColors.TwitchPurpleActive,
+                            errorCursorColor = NitroColors.ErrorText,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                OutlinedTextField(
-                    value = state.clientIdInput,
-                    onValueChange = onClientIdChange,
-                    label = { Text("Twitch Client ID") },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = NitroColors.TwitchPurpleActive,
-                        unfocusedBorderColor = NitroColors.HairlineStrong,
-                        focusedTextColor = NitroColors.TextPrimary,
-                        unfocusedTextColor = NitroColors.TextPrimary,
-                        focusedLabelColor = NitroColors.TwitchPurpleActive,
-                        unfocusedLabelColor = NitroColors.TextSecondary,
-                        cursorColor = NitroColors.TwitchPurpleActive,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
 
                 if (state.statusText != null && state.errorText == null) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -168,7 +181,7 @@ fun LoginSheet(
                     Text(
                         text = state.errorText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = NitroColors.LiveRed,
+                        color = NitroColors.ErrorText,
                     )
                 }
 
@@ -186,7 +199,7 @@ fun LoginSheet(
                     shape = RoundedCornerShape(6.dp),
                     modifier = Modifier.fillMaxWidth().height(46.dp),
                 ) {
-                    Text(if (state.isLoading) "Authorizing..." else "Continue in browser")
+                    Text(if (state.isLoading) "Authorizing..." else "Continue with Twitch")
                 }
             }
         }

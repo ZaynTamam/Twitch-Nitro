@@ -17,13 +17,12 @@ Laporan ini mencatat selisih data dan fitur antara aplikasi resmi **Twitch Andro
    - Twitch resmi menampilkan `ありけんです (arikendebu)` jika nama tampilan non-Latin berbeda dari `login`. Saat ini `FfiLiveChannel` sudah punya `broadcasterLogin` & `broadcasterName` sehingga sebagian bisa diformat di UI, sementara `ChatMessageUi` baru menyimpan `displayName`.
 
 ## B. Fitur Inti Penonton yang Belum Ada
-1. **Browse -> Tab `Categories` (Grid 3 Kolom + Box Art + Drill-down Kategori):**
-   - Membutuhkan endpoint `get_top_games` / kategori publik beserta jumlah penonton, tag kategori, dan halaman daftar stream per kategori.
-2. **Browse -> `Filter and Sort` (Urutkan & Filter Bahasa/Tag):**
+*(Catatan: `Browse -> Categories` grid 3 kolom + drill-down kategori dan `Home -> Chip Filter Kategori` lokal sudah diimplementasikan pada tahap polish Opsi 1.)*
+1. **Browse -> `Filter and Sort` (Urutkan & Filter Bahasa/Tag):**
    - Membutuhkan parameter sort/language di `twitch-core` serta bottom sheet filter.
-3. **Home -> Chip Filter Sub-feed Kategori (`All`, `Grand Theft Auto V`, `Just Chatting`, dll.):**
-   - Endpoint `get_public_top_streams(limit)` saat ini belum mendukung filter `game_id` / kurasi sub-feed.
-4. **Autoplay Video Preview di Feed Home + Tombol `Unmute`:**
+2. **Home -> Sub-feed Kurasi Server (`VTubers` / Category Directory Server-side):**
+   - Chip filter di Home saat ini menyaring secara instan dari daftar live stream yang sedang termuat tanpa request tambahan.
+3. **Autoplay Video Preview di Feed Home + Tombol `Unmute`:**
    - Kartu Home 16:9 di Twitch NITRO menampilkan thumbnail 16:9 penuh tanpa menjalankan multi-instance ExoPlayer autoplay di feed agar hemat baterai/RAM.
 5. **Tombol `Follow` / `Unfollow` di Kartu Home & Header Player:**
    - Twitch Helix telah menonaktifkan endpoint write follow pihak ketiga; belum ada mutasi follow di `twitch-core`.
