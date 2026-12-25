@@ -88,6 +88,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.ContentFrame
+import com.twitchnitro.app.data.ChatFontSizePreset
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.player.VideoPlayerEngine
 import com.twitchnitro.app.ui.components.ChannelAvatar
@@ -125,6 +126,9 @@ fun PlayerScreen(
     onComposerTextChange: (String) -> Unit,
     onSendChat: () -> Unit,
     onOpenLogin: () -> Unit,
+    onSelectChatFontSize: (ChatFontSizePreset) -> Unit = {},
+    onToggleChatTimestamps: (Boolean) -> Unit = {},
+    onToggleChatAnimateEmotes: (Boolean) -> Unit = {},
 ) {
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -225,12 +229,17 @@ fun PlayerScreen(
                 ChatPanel(
                     messages = state.messages,
                     connectionState = state.chatState,
+                    roomState = state.roomState,
+                    chatSettings = state.chatSettings,
                     canSend = state.canSendChat,
                     composerText = state.composerText,
                     chatError = state.chatError,
                     onComposerTextChange = onComposerTextChange,
                     onSend = onSendChat,
                     onOpenLogin = onOpenLogin,
+                    onSelectFontSize = onSelectChatFontSize,
+                    onToggleTimestamps = onToggleChatTimestamps,
+                    onToggleAnimateEmotes = onToggleChatAnimateEmotes,
                     modifier = Modifier.width(300.dp).fillMaxHeight(),
                 )
             }
@@ -277,12 +286,17 @@ fun PlayerScreen(
             ChatPanel(
                 messages = state.messages,
                 connectionState = state.chatState,
+                roomState = state.roomState,
+                chatSettings = state.chatSettings,
                 canSend = state.canSendChat,
                 composerText = state.composerText,
                 chatError = state.chatError,
                 onComposerTextChange = onComposerTextChange,
                 onSend = onSendChat,
                 onOpenLogin = onOpenLogin,
+                onSelectFontSize = onSelectChatFontSize,
+                onToggleTimestamps = onToggleChatTimestamps,
+                onToggleAnimateEmotes = onToggleChatAnimateEmotes,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
         }

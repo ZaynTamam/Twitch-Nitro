@@ -3,6 +3,36 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::time::Duration;
 
+pub const MIN_EMOTE_ASPECT_RATIO: f32 = 0.75;
+pub const MAX_EMOTE_ASPECT_RATIO: f32 = 3.5;
+
+/// Computes a safe clamped width/height aspect ratio (`0.75..=3.5`).
+/// Falls back to `1.0` whenever width or height is missing or zero.
+pub fn compute_aspect_ratio(width: Option<u32>, height: Option<u32>) -> f32 {
+    match (width, height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => {
+            (w as f32 / h as f32).clamp(MIN_EMOTE_ASPECT_RATIO, MAX_EMOTE_ASPECT_RATIO)
+        }
+        _ => 1.0,
+    }
+}
+
+/// Selects the display URL for an emote given whether animation is enabled.
+pub fn select_emote_url<'a>(
+    url: &'a str,
+    static_url: Option<&'a str>,
+    animate: bool,
+) -> &'a str {
+    if animate {
+        url
+    } else {
+        static_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(url)
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct EmoteCatalog {
     by_code: HashMap<String, EmoteInfo>,
@@ -141,6 +171,8 @@ pub fn tokenize_message(
         segments.push(ChatSegment::Emote {
             code,
             url: twitch_emote_url(&span.emote_id),
+            static_url: Some(twitch_static_emote_url(&span.emote_id)),
+            aspect_ratio: 1.0,
             is_animated: true,
             provider: EmoteProvider::Twitch,
         });
@@ -158,6 +190,13 @@ pub fn tokenize_message(
 fn twitch_emote_url(emote_id: &str) -> String {
     format!(
         "https://static-cdn.jtvnw.net/emoticons/v2/{}/default/dark/2.0",
+        emote_id
+    )
+}
+
+fn twitch_static_emote_url(emote_id: &str) -> String {
+    format!(
+        "https://static-cdn.jtvnw.net/emoticons/v2/{}/static/dark/2.0",
         emote_id
     )
 }
@@ -240,6 +279,8 @@ fn tokenize_third_party_chunk(
                 out.push(ChatSegment::Emote {
                     code: emote.code.clone(),
                     url: emote.url_2x.clone(),
+                    static_url: emote.static_url_2x.clone(),
+                    aspect_ratio: emote.aspect_ratio,
                     is_animated: emote.is_animated,
                     provider: emote.provider,
                 });
@@ -272,20 +313,47 @@ fn merge_adjacent_text(segments: Vec<ChatSegment>) -> Vec<ChatSegment> {
 
 // --- Provider fetchers (7TV v3, BTTV v3, FFZ v1) ---
 
+const EMOTE_FETCH_TIMEOUT_SECS: u64 = 18;
+
 async fn get_json_soft<T: for<'de> Deserialize<'de>>(
     http: &reqwest::Client,
     url: &str,
 ) -> Option<T> {
-    let resp = http
-        .get(url)
-        .timeout(Duration::from_secs(6))
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
+    for attempt in 0..2 {
+        match http
+            .get(url)
+            .timeout(Duration::from_secs(EMOTE_FETCH_TIMEOUT_SECS))
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                if !resp.status().is_success() {
+                    tracing::warn!(url, status = resp.status().as_u16(), "emote provider returned non-2xx");
+                    return None;
+                }
+                match resp.json::<T>().await {
+                    Ok(parsed) => return Some(parsed),
+                    Err(err) => {
+                        tracing::warn!(url, error = %err, attempt, "emote provider JSON decode failed");
+                        if attempt == 0 {
+                            tokio::time::sleep(Duration::from_millis(400)).await;
+                            continue;
+                        }
+                        return None;
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(url, error = %err, attempt, "emote provider HTTP request failed");
+                if attempt == 0 {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    continue;
+                }
+                return None;
+            }
+        }
     }
-    resp.json::<T>().await.ok()
+    None
 }
 
 #[derive(Deserialize)]
@@ -316,9 +384,23 @@ struct SevenTvEmoteData {
 }
 
 #[derive(Deserialize)]
+struct SevenTvFile {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    name: String,
+    #[serde(default)]
+    static_name: Option<String>,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+}
+
+#[derive(Deserialize)]
 struct SevenTvHost {
     #[serde(default, deserialize_with = "crate::deserialize_null_default")]
     url: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    files: Vec<Option<SevenTvFile>>,
 }
 
 fn convert_7tv(emotes: Vec<SevenTvActiveEmote>) -> Vec<EmoteInfo> {
@@ -326,10 +408,8 @@ fn convert_7tv(emotes: Vec<SevenTvActiveEmote>) -> Vec<EmoteInfo> {
         .into_iter()
         .map(|e| {
             let animated = e.data.as_ref().is_some_and(|d| d.animated);
-            let base = e
-                .data
-                .as_ref()
-                .and_then(|d| d.host.as_ref())
+            let host = e.data.as_ref().and_then(|d| d.host.as_ref());
+            let base = host
                 .map(|h| h.url.trim())
                 .filter(|u| !u.is_empty())
                 .map(|u| {
@@ -340,13 +420,45 @@ fn convert_7tv(emotes: Vec<SevenTvActiveEmote>) -> Vec<EmoteInfo> {
                     }
                 })
                 .unwrap_or_else(|| format!("https://cdn.7tv.app/emote/{}", e.id));
+
+            let preferred_file = host.and_then(|h| {
+                h.files
+                    .iter()
+                    .flatten()
+                    .find(|f| f.name == "2x.webp")
+                    .or_else(|| {
+                        h.files
+                            .iter()
+                            .flatten()
+                            .find(|f| f.width.is_some_and(|w| w > 0) && f.height.is_some_and(|h| h > 0))
+                    })
+            });
+
+            let aspect_ratio = preferred_file
+                .map(|f| compute_aspect_ratio(f.width, f.height))
+                .unwrap_or(1.0);
+
+            let url_2x = format!("{base}/2x.webp");
+            let static_url_2x = if animated {
+                let static_name = preferred_file
+                    .and_then(|f| f.static_name.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.ends_with(".webp"))
+                    .unwrap_or("2x_static.webp");
+                Some(format!("{base}/{static_name}"))
+            } else {
+                Some(url_2x.clone())
+            };
+
             EmoteInfo {
                 id: e.id,
                 code: e.name,
                 provider: EmoteProvider::SevenTv,
                 url_1x: format!("{base}/1x.webp"),
-                url_2x: format!("{base}/2x.webp"),
+                url_2x,
                 url_3x: format!("{base}/3x.webp"),
+                static_url_2x,
+                aspect_ratio,
                 is_animated: animated,
                 zero_width: (e.flags & 1) != 0,
             }
@@ -379,6 +491,10 @@ struct BttvEmote {
     code: String,
     #[serde(default, deserialize_with = "crate::deserialize_null_default")]
     animated: bool,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -391,15 +507,26 @@ struct BttvChannelResp {
 
 fn convert_bttv(list: Vec<BttvEmote>) -> Vec<EmoteInfo> {
     list.into_iter()
-        .map(|e| EmoteInfo {
-            url_1x: format!("https://cdn.betterttv.net/emote/{}/1x.webp", e.id),
-            url_2x: format!("https://cdn.betterttv.net/emote/{}/2x.webp", e.id),
-            url_3x: format!("https://cdn.betterttv.net/emote/{}/3x.webp", e.id),
-            id: e.id,
-            code: e.code,
-            provider: EmoteProvider::Bttv,
-            is_animated: e.animated,
-            zero_width: false,
+        .map(|e| {
+            let url_2x = format!("https://cdn.betterttv.net/emote/{}/2x.webp", e.id);
+            let static_url_2x = if e.animated {
+                Some(format!("https://cdn.betterttv.net/emote/{}/static/2x.webp", e.id))
+            } else {
+                Some(url_2x.clone())
+            };
+            let aspect_ratio = compute_aspect_ratio(e.width, e.height);
+            EmoteInfo {
+                url_1x: format!("https://cdn.betterttv.net/emote/{}/1x.webp", e.id),
+                url_2x,
+                url_3x: format!("https://cdn.betterttv.net/emote/{}/3x.webp", e.id),
+                static_url_2x,
+                aspect_ratio,
+                id: e.id,
+                code: e.code,
+                provider: EmoteProvider::Bttv,
+                is_animated: e.animated,
+                zero_width: false,
+            }
         })
         .collect()
 }
@@ -441,6 +568,10 @@ struct FfzSet {
 struct FfzEmoticon {
     id: u64,
     name: String,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
     #[serde(default, deserialize_with = "crate::deserialize_null_default")]
     urls: HashMap<String, Option<String>>,
     #[serde(default)]
@@ -457,25 +588,33 @@ fn convert_ffz(resp: FfzResp) -> Vec<EmoteInfo> {
                 .filter(|m| m.values().any(|v| v.as_deref().is_some_and(|s| !s.is_empty())));
             let is_animated = anim_non_empty.is_some();
             let source = anim_non_empty.unwrap_or(&e.urls);
-            let get_url = |k: &str| -> String {
-                source
-                    .get(k)
+            let get_from = |map: &HashMap<String, Option<String>>, k: &str| -> String {
+                map.get(k)
                     .and_then(|v| v.as_deref())
                     .unwrap_or_default()
                     .to_string()
             };
-            let u1 = get_url("1");
+            let u1 = get_from(source, "1");
             let u2 = {
-                let v = get_url("2");
+                let v = get_from(source, "2");
                 if v.is_empty() { u1.clone() } else { v }
             };
             let u3 = {
-                let v = get_url("4");
+                let v = get_from(source, "4");
                 if v.is_empty() { u2.clone() } else { v }
             };
             if u2.is_empty() {
                 continue;
             }
+            let static_u2 = {
+                let s2 = get_from(&e.urls, "2");
+                let chosen = if s2.is_empty() { get_from(&e.urls, "1") } else { s2 };
+                if chosen.is_empty() {
+                    Some(normalize_https(&u2))
+                } else {
+                    Some(normalize_https(&chosen))
+                }
+            };
             out.push(EmoteInfo {
                 id: e.id.to_string(),
                 code: e.name,
@@ -483,6 +622,8 @@ fn convert_ffz(resp: FfzResp) -> Vec<EmoteInfo> {
                 url_1x: normalize_https(&u1),
                 url_2x: normalize_https(&u2),
                 url_3x: normalize_https(&u3),
+                static_url_2x: static_u2,
+                aspect_ratio: compute_aspect_ratio(e.width, e.height),
                 is_animated,
                 zero_width: false,
             });
@@ -531,6 +672,8 @@ mod tests {
             url_1x: "https://cdn.7tv.app/emote/abc/1x.webp".into(),
             url_2x: "https://cdn.7tv.app/emote/abc/2x.webp".into(),
             url_3x: "https://cdn.7tv.app/emote/abc/3x.webp".into(),
+            static_url_2x: Some("https://cdn.7tv.app/emote/abc/2x.webp".into()),
+            aspect_ratio: 1.0,
             is_animated: false,
             zero_width: false,
         });
@@ -577,6 +720,8 @@ mod tests {
                 url_1x: format!("https://cdn.7tv.app/emote/{code}/1x.webp"),
                 url_2x: format!("https://cdn.7tv.app/emote/{code}/2x.webp"),
                 url_3x: format!("https://cdn.7tv.app/emote/{code}/3x.webp"),
+                static_url_2x: Some(format!("https://cdn.7tv.app/emote/{code}/2x_static.webp")),
+                aspect_ratio: 2.0,
                 is_animated: true,
                 zero_width: false,
             });
@@ -608,5 +753,84 @@ mod tests {
         let bttv: BttvChannelResp = serde_json::from_str(bttv_json).expect("bttv with nulls");
         assert!(bttv.channel_emotes.is_empty());
         assert!(bttv.shared_emotes.is_empty());
+    }
+
+    #[test]
+    fn computes_and_clamps_emote_aspect_ratio_safely() {
+        assert!((compute_aspect_ratio(Some(128), Some(64)) - 2.0).abs() < 1e-5);
+        assert!((compute_aspect_ratio(Some(600), Some(32)) - MAX_EMOTE_ASPECT_RATIO).abs() < 1e-5);
+        assert!((compute_aspect_ratio(Some(10), Some(100)) - MIN_EMOTE_ASPECT_RATIO).abs() < 1e-5);
+        assert!((compute_aspect_ratio(None, Some(64)) - 1.0).abs() < 1e-5);
+        assert!((compute_aspect_ratio(Some(64), None) - 1.0).abs() < 1e-5);
+        assert!((compute_aspect_ratio(Some(0), Some(64)) - 1.0).abs() < 1e-5);
+        assert!((compute_aspect_ratio(Some(64), Some(0)) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn extracts_wide_dimensions_and_static_urls_from_7tv_ffz_and_twitch() {
+        let stv_json = r#"{
+            "emotes": [
+                {
+                    "id": "wide1",
+                    "name": "widepeepoHappy",
+                    "flags": 0,
+                    "data": {
+                        "animated": true,
+                        "host": {
+                            "url": "//cdn.7tv.app/emote/wide1",
+                            "files": [
+                                null,
+                                { "name": "2x.webp", "static_name": "2x_static.webp", "width": 192, "height": 64 }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "id": "nullsize",
+                    "name": "NullSize",
+                    "flags": null,
+                    "data": {
+                        "animated": false,
+                        "host": {
+                            "url": "//cdn.7tv.app/emote/nullsize",
+                            "files": [
+                                { "name": "2x.webp", "static_name": null, "width": null, "height": 0 }
+                            ]
+                        }
+                    }
+                }
+            ]
+        }"#;
+        let parsed: SevenTvEmoteSet = serde_json::from_str(stv_json).expect("valid 7tv set");
+        let converted = convert_7tv(parsed.emotes);
+        assert_eq!(converted.len(), 2);
+        assert!((converted[0].aspect_ratio - 3.0).abs() < 1e-5);
+        assert_eq!(
+            converted[0].static_url_2x.as_deref(),
+            Some("https://cdn.7tv.app/emote/wide1/2x_static.webp")
+        );
+        assert_eq!(
+            select_emote_url(&converted[0].url_2x, converted[0].static_url_2x.as_deref(), false),
+            "https://cdn.7tv.app/emote/wide1/2x_static.webp"
+        );
+        assert_eq!(
+            select_emote_url(&converted[0].url_2x, converted[0].static_url_2x.as_deref(), true),
+            "https://cdn.7tv.app/emote/wide1/2x.webp"
+        );
+        assert!((converted[1].aspect_ratio - 1.0).abs() < 1e-5);
+
+        let segs = tokenize_message("Kappa", Some("25:0-4"), &EmoteCatalog::new());
+        assert_eq!(segs.len(), 1);
+        match &segs[0] {
+            ChatSegment::Emote { url, static_url, aspect_ratio, .. } => {
+                assert!(url.contains("/default/dark/2.0"));
+                assert_eq!(
+                    static_url.as_deref(),
+                    Some("https://static-cdn.jtvnw.net/emoticons/v2/25/static/dark/2.0")
+                );
+                assert!((*aspect_ratio - 1.0).abs() < 1e-5);
+            }
+            _ => panic!("expected twitch emote"),
+        }
     }
 }

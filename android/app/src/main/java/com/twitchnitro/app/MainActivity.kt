@@ -487,6 +487,9 @@ private fun TwitchNitroRoot(
                     onComposerTextChange = playerVm::onComposerTextChange,
                     onSendChat = playerVm::sendChatMessage,
                     onOpenLogin = homeVm::openLoginSheet,
+                    onSelectChatFontSize = playerVm::setChatFontSize,
+                    onToggleChatTimestamps = playerVm::setChatShowTimestamps,
+                    onToggleChatAnimateEmotes = playerVm::setChatAnimateEmotes,
                 )
             }
         },

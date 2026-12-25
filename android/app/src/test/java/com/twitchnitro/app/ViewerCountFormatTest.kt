@@ -11,15 +11,19 @@ import com.twitchnitro.app.data.toggleLocalFollowList
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
+import com.twitchnitro.app.ui.components.formatChatTimestamp
 import com.twitchnitro.app.ui.components.formatViewerCount
 import com.twitchnitro.app.ui.screens.ChatMergeOp
 import com.twitchnitro.app.ui.screens.ChatMessageUi
+import com.twitchnitro.app.ui.screens.ChatRoomStateUi
 import com.twitchnitro.app.ui.screens.ChatSegmentUi
 import com.twitchnitro.app.ui.screens.LiveChannelUi
 import com.twitchnitro.app.ui.screens.canAttachToEngine
 import com.twitchnitro.app.ui.screens.deriveHomeCategoryChips
 import com.twitchnitro.app.ui.screens.formatQualityLabel
+import com.twitchnitro.app.ui.screens.formatRoomStateSummary
 import com.twitchnitro.app.ui.screens.mergeChatBuffer
+import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -226,5 +230,32 @@ class ViewerCountFormatTest {
         val (afterRemove, removedFlag) = toggleLocalFollowList(decoded, jp)
         assertFalse(removedFlag)
         assertTrue(afterRemove.isEmpty())
+    }
+
+    @Test
+    fun formatRoomStateSummaryHidesWhenInactiveAndFormatsActiveModes() {
+        assertNull(formatRoomStateSummary(ChatRoomStateUi()))
+        assertEquals(
+            "Slow 30s · Followers-only · Sub-only · Emote-only",
+            formatRoomStateSummary(
+                ChatRoomStateUi(
+                    slowModeSecs = 30,
+                    followersOnlyMins = 0,
+                    subsOnly = true,
+                    emoteOnly = true,
+                ),
+            ),
+        )
+        assertEquals(
+            "Followers-only (10m)",
+            formatRoomStateSummary(ChatRoomStateUi(followersOnlyMins = 10)),
+        )
+    }
+
+    @Test
+    fun formatChatTimestampFormatsHoursAndMinutes() {
+        assertEquals("", formatChatTimestamp(0L, ZoneOffset.UTC))
+        // 2026-12-25T07:05:00Z
+        assertEquals("07:05", formatChatTimestamp(1_798_182_300_000L, ZoneOffset.UTC))
     }
 }

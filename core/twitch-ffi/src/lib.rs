@@ -6,8 +6,8 @@ use twitch_core::error::CoreError;
 use twitch_core::irc::{ChatAuth, ChatSessionHandle};
 use twitch_core::models::{
     AuthSession, AuthUser, CategoryInfo, ChannelSearchItem, ChatBadge, ChatConnectionState,
-    ChatEvent, ChatMessage, ChatSegment, DeviceCodeChallenge, EmoteProvider, LiveChannel,
-    PkceAuthRequest, ResolvedStream, StreamVariant,
+    ChatEvent, ChatMessage, ChatRoomState, ChatSegment, DeviceCodeChallenge, EmoteProvider,
+    LiveChannel, PkceAuthRequest, ResolvedStream, StreamVariant,
 };
 use twitch_core::TwitchCore;
 
@@ -183,9 +183,19 @@ pub enum FfiChatSegment {
     Emote {
         code: String,
         url: String,
+        static_url: Option<String>,
+        aspect_ratio: f32,
         is_animated: bool,
         provider: FfiEmoteProvider,
     },
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct FfiChatRoomState {
+    pub slow_mode_secs: u32,
+    pub followers_only_mins: Option<u32>,
+    pub subs_only: bool,
+    pub emote_only: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -218,6 +228,7 @@ pub enum FfiChatEvent {
     Message { message: FfiChatMessage },
     HistoryRefresh { messages: Vec<FfiChatMessage> },
     StateChanged { state: FfiChatConnectionState },
+    RoomStateChanged { room_state: FfiChatRoomState },
     Notice { text: String },
 }
 
@@ -606,11 +617,15 @@ impl From<ChatSegment> for FfiChatSegment {
             ChatSegment::Emote {
                 code,
                 url,
+                static_url,
+                aspect_ratio,
                 is_animated,
                 provider,
             } => Self::Emote {
                 code,
                 url,
+                static_url,
+                aspect_ratio,
                 is_animated,
                 provider: provider.into(),
             },
@@ -648,6 +663,17 @@ impl From<ChatConnectionState> for FfiChatConnectionState {
     }
 }
 
+impl From<ChatRoomState> for FfiChatRoomState {
+    fn from(v: ChatRoomState) -> Self {
+        Self {
+            slow_mode_secs: v.slow_mode_secs,
+            followers_only_mins: v.followers_only_mins,
+            subs_only: v.subs_only,
+            emote_only: v.emote_only,
+        }
+    }
+}
+
 impl From<ChatEvent> for FfiChatEvent {
     fn from(v: ChatEvent) -> Self {
         match v {
@@ -659,6 +685,9 @@ impl From<ChatEvent> for FfiChatEvent {
             },
             ChatEvent::StateChanged(state) => Self::StateChanged {
                 state: state.into(),
+            },
+            ChatEvent::RoomStateChanged(room_state) => Self::RoomStateChanged {
+                room_state: room_state.into(),
             },
             ChatEvent::Notice(text) => Self::Notice { text },
         }

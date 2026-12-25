@@ -100,6 +100,7 @@ async fn main() {
                 for ev in events {
                     match ev {
                         ChatEvent::StateChanged(s) => println!("[state] {s:?}"),
+                        ChatEvent::RoomStateChanged(rs) => println!("[roomstate] {rs:?}"),
                         ChatEvent::Notice(n) => println!("[notice] {n}"),
                         ChatEvent::HistoryRefresh(msgs) => {
                             println!("[emotes-refreshed] {} buffered messages updated", msgs.len());

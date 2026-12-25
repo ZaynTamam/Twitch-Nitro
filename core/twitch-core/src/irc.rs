@@ -4,7 +4,7 @@ use crate::emotes::{
 };
 use crate::error::CoreError;
 use crate::http::build_rustls_config;
-use crate::models::{ChatBadge, ChatConnectionState, ChatEvent, ChatMessage};
+use crate::models::{ChatBadge, ChatConnectionState, ChatEvent, ChatMessage, ChatRoomState};
 use crate::ring_buffer::{RingBuffer, DEFAULT_CHAT_CAPACITY};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::HashMap;
@@ -167,7 +167,7 @@ pub fn spawn_chat_session(
     let http_emotes = http.clone();
     let ch_for_emotes = channel.clone();
     tokio::spawn(async move {
-        let mut merged = {
+        let global_fut = async {
             let existing = global_emotes.read().await;
             if existing.is_empty() {
                 drop(existing);
@@ -181,11 +181,15 @@ pub fn spawn_chat_session(
             }
         };
 
-        let resolved_id = match broadcaster_id {
-            Some(id) if !id.trim().is_empty() => Some(id),
-            _ => crate::helix::resolve_broadcaster_id(&http_emotes, &ch_for_emotes).await,
+        let channel_fut = async {
+            let resolved_id = match broadcaster_id {
+                Some(id) if !id.trim().is_empty() => Some(id),
+                _ => crate::helix::resolve_broadcaster_id(&http_emotes, &ch_for_emotes).await,
+            };
+            fetch_channel_emotes(&http_emotes, resolved_id.as_deref()).await
         };
-        let channel_set = fetch_channel_emotes(&http_emotes, resolved_id.as_deref()).await;
+
+        let (mut merged, channel_set) = tokio::join!(global_fut, channel_fut);
         merged.merge_from(&channel_set);
         tracing::info!(channel = %ch_for_emotes, emotes = merged.len(), "loaded third-party emotes");
         *emote_catalog_ref.write().await = merged.clone();
@@ -383,6 +387,7 @@ async fn run_irc_loop(
         }
 
         set_state(&state, &event_tx, ChatConnectionState::Connected).await;
+        let mut room_state = ChatRoomState::default();
         let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
         ping_interval.tick().await;
         let mut last_rx = tokio::time::Instant::now();
@@ -479,6 +484,11 @@ async fn run_irc_loop(
                                         if let Some(sys) = parsed.tags.get("system-msg").filter(|s| !s.is_empty()) {
                                             let sys_msg = build_system_message(&channel, &parsed, sys.clone());
                                             push_and_emit_message(&history, &event_tx, sys_msg, None).await;
+                                        }
+                                    }
+                                    "ROOMSTATE" => {
+                                        if apply_roomstate_tags(&mut room_state, &parsed.tags) {
+                                            let _ = event_tx.try_send(ChatEvent::RoomStateChanged(room_state));
                                         }
                                     }
                                     _ => {}
@@ -685,6 +695,41 @@ fn build_privmsg(
     })
 }
 
+/// Applies a full or partial Twitch IRC `ROOMSTATE` tag map onto `current`.
+/// Tags omitted from `tags` preserve their previous values.
+/// Returns `true` if at least one supported roomstate tag was present.
+pub fn apply_roomstate_tags(
+    current: &mut ChatRoomState,
+    tags: &HashMap<String, String>,
+) -> bool {
+    let mut touched = false;
+    if let Some(raw) = tags.get("slow")
+        && let Ok(secs) = raw.trim().parse::<u32>()
+    {
+        current.slow_mode_secs = secs;
+        touched = true;
+    }
+    if let Some(raw) = tags.get("followers-only")
+        && let Ok(mins) = raw.trim().parse::<i64>()
+    {
+        current.followers_only_mins = if mins < 0 {
+            None
+        } else {
+            Some(mins.min(u32::MAX as i64) as u32)
+        };
+        touched = true;
+    }
+    if let Some(raw) = tags.get("subs-only") {
+        current.subs_only = raw.trim() == "1";
+        touched = true;
+    }
+    if let Some(raw) = tags.get("emote-only") {
+        current.emote_only = raw.trim() == "1";
+        touched = true;
+    }
+    touched
+}
+
 fn parse_badges(raw: &str) -> Vec<ChatBadge> {
     raw.split(',')
         .filter_map(|item| {
@@ -749,5 +794,44 @@ mod tests {
         assert_ne!(m1.id, m2.id);
         assert_ne!(m2.id, m3.id);
         assert_ne!(m1.id, m3.id);
+    }
+
+    #[test]
+    fn parses_full_and_partial_roomstate_including_followers_only_disabled() {
+        let mut state = ChatRoomState::default();
+
+        // Full ROOMSTATE on JOIN: slow=30, followers-only=10, subs-only=1, emote-only=0
+        let join_line = "@emote-only=0;followers-only=10;r9k=0;room-id=123;slow=30;subs-only=1 :tmi.twitch.tv ROOMSTATE #test";
+        let p1 = parse_irc_line(join_line).expect("valid full roomstate");
+        assert_eq!(p1.command, "ROOMSTATE");
+        assert!(apply_roomstate_tags(&mut state, &p1.tags));
+        assert_eq!(state.slow_mode_secs, 30);
+        assert_eq!(state.followers_only_mins, Some(10));
+        assert!(state.subs_only);
+        assert!(!state.emote_only);
+
+        // Partial ROOMSTATE: moderator turns on emote-only; other modes MUST stay preserved
+        let partial_emote = "@emote-only=1;room-id=123 :tmi.twitch.tv ROOMSTATE #test";
+        let p2 = parse_irc_line(partial_emote).expect("valid partial roomstate");
+        assert!(apply_roomstate_tags(&mut state, &p2.tags));
+        assert_eq!(state.slow_mode_secs, 30);
+        assert_eq!(state.followers_only_mins, Some(10));
+        assert!(state.subs_only);
+        assert!(state.emote_only);
+
+        // Partial ROOMSTATE: followers-only=-1 disables followers-only, slow=0 disables slow
+        let partial_disable = "@followers-only=-1;slow=0;room-id=123 :tmi.twitch.tv ROOMSTATE #test";
+        let p3 = parse_irc_line(partial_disable).expect("valid disable roomstate");
+        assert!(apply_roomstate_tags(&mut state, &p3.tags));
+        assert_eq!(state.slow_mode_secs, 0);
+        assert_eq!(state.followers_only_mins, None);
+        assert!(state.subs_only);
+        assert!(state.emote_only);
+
+        // Followers-only=0 means enabled (any follower, 0 min threshold)
+        let partial_zero = "@followers-only=0 :tmi.twitch.tv ROOMSTATE #test";
+        let p4 = parse_irc_line(partial_zero).expect("valid zero followers-only");
+        assert!(apply_roomstate_tags(&mut state, &p4.tags));
+        assert_eq!(state.followers_only_mins, Some(0));
     }
 }
