@@ -1,17 +1,32 @@
 package com.twitchnitro.app
 
 import com.twitchnitro.app.data.AppSettings
+import com.twitchnitro.app.data.BACKUP_SCHEMA_VERSION
+import com.twitchnitro.app.data.ChatFontSizePreset
+import com.twitchnitro.app.data.ChatSettings
 import com.twitchnitro.app.data.DefaultQualityPref
 import com.twitchnitro.app.data.LivePreviewMode
+import com.twitchnitro.app.data.MAX_BACKUP_IMPORT_BYTES
+import com.twitchnitro.app.data.MAX_BACKUP_JSON_DEPTH
+import com.twitchnitro.app.data.NitroBackupPayload
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.PendingPkceState
 import com.twitchnitro.app.data.SavedFavoriteChannel
 import com.twitchnitro.app.data.StartTab
+import com.twitchnitro.app.data.decodeBackupJson
 import com.twitchnitro.app.data.decodeLocalFollows
 import com.twitchnitro.app.data.decodePendingPkce
+import com.twitchnitro.app.data.encodeBackupJson
 import com.twitchnitro.app.data.encodeLocalFollows
 import com.twitchnitro.app.data.encodePendingPkce
+import com.twitchnitro.app.data.formatBackupFilename
+import com.twitchnitro.app.data.formatByteSize
+import com.twitchnitro.app.data.mergeLocalFollows
+import com.twitchnitro.app.data.parseTwitchChannelLogin
+import com.twitchnitro.app.data.readBoundedUtf8
+import com.twitchnitro.app.data.redactSensitiveCrashData
 import com.twitchnitro.app.data.retryOnTransientNetwork
+import com.twitchnitro.app.data.shouldTriggerAutoReconnect
 import com.twitchnitro.app.data.toUserFriendlyMessage
 import com.twitchnitro.app.data.toggleLocalFollowList
 import com.twitchnitro.app.player.PlayerPlaybackState
@@ -47,6 +62,7 @@ import com.twitchnitro.app.ui.theme.miniPlayerDropOffsetPx
 import com.twitchnitro.app.ui.theme.playerBodyAlpha
 import com.twitchnitro.app.ui.theme.playerCornerRadiusDp
 import com.twitchnitro.app.ui.theme.reduceFloatingBarScroll
+import java.io.ByteArrayInputStream
 import java.time.ZoneOffset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -663,5 +679,220 @@ class ViewerCountFormatTest {
         // Fallback to Auto when no video qualities exist
         val audioAndAuto = listOf(options.first(), options.last())
         assertEquals("auto", selectDefaultQuality(audioAndAuto, DefaultQualityPref.P720)?.id)
+    }
+
+    @Test
+    fun backupJsonRoundTripsIgnoresUnknownKeysRejectsCorruptAndExcludesTokens() {
+        val original = NitroBackupPayload(
+            schemaVersion = BACKUP_SCHEMA_VERSION,
+            exportedAtEpochMs = 1_798_200_000_000L,
+            appVersion = "1.0.0-rc3",
+            localFollows = listOf(
+                SavedFavoriteChannel(
+                    login = "Caedrel",
+                    displayName = "Caedrel",
+                    avatarUrl = "https://static-cdn.jtvnw.net/avatar.png",
+                    isPartner = true,
+                ),
+                SavedFavoriteChannel(
+                    login = "shinjifromjapanxd",
+                    displayName = "しんじさん",
+                    avatarUrl = "",
+                    isPartner = false,
+                ),
+            ),
+            appSettings = AppSettings(
+                amoledBlack = true,
+                startTab = StartTab.HOME_FOLLOWING,
+                defaultWifiQuality = DefaultQualityPref.P1080,
+                defaultCellularQuality = DefaultQualityPref.P480,
+                livePreviewMode = LivePreviewMode.LONG_PRESS_ONLY,
+            ),
+            chatSettings = ChatSettings(
+                fontSizePreset = ChatFontSizePreset.Large,
+                showTimestamps = true,
+                animateEmotes = false,
+            ),
+        )
+
+        val encoded = encodeBackupJson(original)
+        // Strictly 0 OAuth / credential fields in backup output
+        assertFalse(encoded.contains("accessToken", ignoreCase = true))
+        assertFalse(encoded.contains("refreshToken", ignoreCase = true))
+        assertFalse(encoded.contains("clientId", ignoreCase = true))
+        assertFalse(encoded.contains("codeVerifier", ignoreCase = true))
+        assertFalse(encoded.contains("Bearer", ignoreCase = true))
+
+        val decoded = decodeBackupJson(encoded).getOrThrow()
+        assertEquals(BACKUP_SCHEMA_VERSION, decoded.schemaVersion)
+        assertEquals(original.exportedAtEpochMs, decoded.exportedAtEpochMs)
+        assertEquals(original.appVersion, decoded.appVersion)
+        assertEquals(original.appSettings, decoded.appSettings)
+        assertEquals(original.chatSettings, decoded.chatSettings)
+        assertEquals(2, decoded.localFollows.size)
+        assertEquals("caedrel", decoded.localFollows[0].login)
+        assertEquals("しんじさん", decoded.localFollows[1].displayName)
+
+        // Forward-compatible with unknown C3 keys (watchHistory, blocklist, extra nested fields)
+        val forwardCompatJson = """
+            {
+              "schemaVersion": 1,
+              "exportedAtEpochMs": 1798200000000,
+              "appVersion": "1.1.0",
+              "watchHistory": [{"login": "shroud", "watchedAt": 12345}],
+              "blocklist": ["spammer"],
+              "appSettings": {
+                "amoledBlack": false,
+                "startTab": "BROWSE",
+                "futureToggle": true
+              },
+              "chatSettings": {
+                "fontSizePreset": "Small",
+                "futureChatFlag": 42
+              },
+              "localFollows": [
+                {"login": "Shroud", "displayName": "shroud", "isPartner": true, "extraField": "ok"}
+              ]
+            }
+        """.trimIndent()
+        val parsedForward = decodeBackupJson(forwardCompatJson).getOrThrow()
+        assertEquals(StartTab.BROWSE, parsedForward.appSettings.startTab)
+        assertEquals(ChatFontSizePreset.Small, parsedForward.chatSettings.fontSizePreset)
+        assertEquals(listOf("shroud"), parsedForward.localFollows.map { it.login })
+
+        // Rejects corrupt JSON, wrong root type, and unsupported schemaVersion
+        assertTrue(decodeBackupJson("").isFailure)
+        assertTrue(decodeBackupJson("{not-json").isFailure)
+        assertTrue(decodeBackupJson("[1, 2, 3]").isFailure)
+        assertTrue(decodeBackupJson("""{"schemaVersion": 2}""").isFailure)
+        assertTrue(decodeBackupJson("""{"schemaVersion": 0}""").isFailure)
+        assertTrue(decodeBackupJson("""{"appSettings": {}}""").isFailure)
+        assertTrue(decodeBackupJson("""{"schemaVersion": 1, "localFollows": "bad"}""").isFailure)
+
+        // Backup filename format
+        assertEquals(
+            "twitch-nitro-backup-20261225.json",
+            formatBackupFilename(1_798_182_300_000L, ZoneOffset.UTC),
+        )
+    }
+
+    @Test
+    fun mergeLocalFollowsDeduplicatesCaseInsensitivelyAndPreservesExisting() {
+        val existing = listOf(
+            SavedFavoriteChannel("caedrel", "Caedrel", "https://a.invalid/1.png", true),
+            SavedFavoriteChannel("shroud", "shroud", "", true),
+        )
+        val incoming = listOf(
+            SavedFavoriteChannel("CAEDREL", "CaedrelDup", "", false),
+            SavedFavoriteChannel("xQc", "xQc", "https://a.invalid/x.png", true),
+            SavedFavoriteChannel("xqc", "xQcDup", "", false),
+        )
+        val (merged, addedCount) = mergeLocalFollows(existing, incoming)
+        assertEquals(1, addedCount)
+        assertEquals(listOf("caedrel", "shroud", "xqc"), merged.map { it.login })
+        assertEquals("https://a.invalid/1.png", merged[0].avatarUrl)
+    }
+
+    @Test
+    fun crashLogRedactionMasksAllSensitiveTokensAndHeaders() {
+        val raw = """
+            java.lang.RuntimeException: Request failed
+            Authorization: Bearer secret_bearer_tok_123
+            Client-ID: my_client_id_456
+            PASS oauth:secret_irc_token_789
+            https://example.invalid/cb?code=auth_code_abc&access_token=at_111&refresh_token=rt_222&client_id=cid_333&code_verifier=pkce_444
+            at com.twitchnitro.app.MainActivity.onCreate(MainActivity.kt:42)
+        """.trimIndent()
+
+        val redacted = redactSensitiveCrashData(raw)
+        assertFalse(redacted.contains("secret_bearer_tok_123"))
+        assertFalse(redacted.contains("my_client_id_456"))
+        assertFalse(redacted.contains("secret_irc_token_789"))
+        assertFalse(redacted.contains("auth_code_abc"))
+        assertFalse(redacted.contains("at_111"))
+        assertFalse(redacted.contains("rt_222"))
+        assertFalse(redacted.contains("cid_333"))
+        assertFalse(redacted.contains("pkce_444"))
+        assertTrue(redacted.contains("[REDACTED]"))
+        assertTrue(redacted.contains("MainActivity.onCreate(MainActivity.kt:42)"))
+    }
+
+    @Test
+    fun deepLinkParserAcceptsValidChannelUrlsAndRejectsReservedSubpathsAndOtherHosts() {
+        // Accepted channel URLs
+        assertEquals("shroud", parseTwitchChannelLogin("https://twitch.tv/shroud"))
+        assertEquals("shroud", parseTwitchChannelLogin("https://www.twitch.tv/Shroud/"))
+        assertEquals("xqc", parseTwitchChannelLogin("https://m.twitch.tv/xqc?foo=1&bar=2#chat"))
+        assertEquals("test_user_99", parseTwitchChannelLogin("http://twitch.tv/Test_User_99"))
+
+        // Rejected reserved paths
+        val reserved = listOf(
+            "directory", "videos", "clips", "downloads", "jobs", "turbo",
+            "wallet", "settings", "subscriptions", "inventory", "drops",
+            "login", "signup", "search", "p", "prime", "moderator", "u",
+            "popout", "store", "friends", "messages",
+        )
+        for (path in reserved) {
+            assertNull("Should reject reserved path /$path", parseTwitchChannelLogin("https://twitch.tv/$path"))
+            assertNull("Should reject reserved path /$path/", parseTwitchChannelLogin("https://www.twitch.tv/$path/"))
+        }
+
+        // Rejected subpaths, invalid hosts, schemes, and invalid logins
+        assertNull(parseTwitchChannelLogin("https://twitch.tv/"))
+        assertNull(parseTwitchChannelLogin("https://twitch.tv/p/about"))
+        assertNull(parseTwitchChannelLogin("https://twitch.tv/shroud/clip/abc123"))
+        assertNull(parseTwitchChannelLogin("https://twitch.tv/shroud/videos"))
+        assertNull(parseTwitchChannelLogin("https://twitch.tv/shroud/about"))
+        assertNull(parseTwitchChannelLogin("https://twitch.tv/shroud/schedule"))
+        assertNull(parseTwitchChannelLogin("https://evil-twitch.tv/shroud"))
+        assertNull(parseTwitchChannelLogin("https://google.com/shroud"))
+        assertNull(parseTwitchChannelLogin("twitchnitro://twitch.tv/shroud"))
+        assertNull(parseTwitchChannelLogin("https://twitch.tv/bad-hyphen"))
+        assertNull(parseTwitchChannelLogin("https://twitch.tv/${"a".repeat(26)}"))
+        assertNull(parseTwitchChannelLogin(null))
+        assertNull(parseTwitchChannelLogin(""))
+    }
+
+    @Test
+    fun formatByteSizeAndAutoReconnectTransitionBehaveAsExpected() {
+        assertEquals("0 B", formatByteSize(-10L))
+        assertEquals("0 B", formatByteSize(0L))
+        assertEquals("512 B", formatByteSize(512L))
+        assertEquals("1.5 KB", formatByteSize(1_536L))
+        assertEquals("12.5 MB", formatByteSize(13_107_200L))
+        assertEquals("1.50 GB", formatByteSize(1_610_612_736L))
+
+        assertTrue(shouldTriggerAutoReconnect(wasOnline = false, isNowOnline = true))
+        assertFalse(shouldTriggerAutoReconnect(wasOnline = true, isNowOnline = true))
+        assertFalse(shouldTriggerAutoReconnect(wasOnline = true, isNowOnline = false))
+        assertFalse(shouldTriggerAutoReconnect(wasOnline = false, isNowOnline = false))
+    }
+
+    @Test
+    fun backupImportEnforcesMaxSizeAndJsonNestingDepthWithoutStackOverflow() {
+        // Streaming size guard rejects > 1 MB inputs before full allocation
+        val oversized = ByteArray(MAX_BACKUP_IMPORT_BYTES + 128) { 'a'.code.toByte() }
+        try {
+            readBoundedUtf8(ByteArrayInputStream(oversized), MAX_BACKUP_IMPORT_BYTES)
+            fail("Expected oversized backup stream to throw IllegalArgumentException")
+        } catch (err: IllegalArgumentException) {
+            assertTrue(err.message.orEmpty().contains("1 MB"))
+        }
+
+        // Exact 1 MB boundary is allowed through readBoundedUtf8
+        val exactLimit = ByteArray(MAX_BACKUP_IMPORT_BYTES) { ' '.code.toByte() }
+        assertEquals(MAX_BACKUP_IMPORT_BYTES, readBoundedUtf8(ByteArrayInputStream(exactLimit)).length)
+
+        // Deeply nested JSON (> MAX_BACKUP_JSON_DEPTH = 32) fails gracefully without StackOverflowError
+        val deepDepth = MAX_BACKUP_JSON_DEPTH + 10
+        val deeplyNested = """{"schemaVersion":1,"extra":""" + "[".repeat(deepDepth) + "]".repeat(deepDepth) + "}"
+        val deepResult = decodeBackupJson(deeplyNested)
+        assertTrue(deepResult.isFailure)
+        assertTrue(deepResult.exceptionOrNull()?.message.orEmpty().contains("depth", ignoreCase = true))
+
+        // Nesting safely within limit (<= 32) still parses cleanly
+        val safeDepth = 8
+        val safeNested = """{"schemaVersion":1,"extra":""" + "[".repeat(safeDepth) + "]".repeat(safeDepth) + "}"
+        assertTrue(decodeBackupJson(safeNested).isSuccess)
     }
 }

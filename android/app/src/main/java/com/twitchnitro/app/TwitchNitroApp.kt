@@ -11,6 +11,7 @@ import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
 import coil3.memory.MemoryCache
 import coil3.request.crossfade
+import com.twitchnitro.app.data.CrashLogManager
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.perf.StartupProfiler
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +43,10 @@ class TwitchNitroApp : Application(), SingletonImageLoader.Factory {
             )
         }
         super.onCreate()
+        CrashLogManager.installUncaughtExceptionHandler(
+            context = applicationContext,
+            appVersion = BuildConfig.VERSION_NAME,
+        )
         // Pre-warm AppSettingsStore + Rust FFI off the main thread while Activity & Compose initialize.
         appScope.launch {
             repository.prewarmStartup()

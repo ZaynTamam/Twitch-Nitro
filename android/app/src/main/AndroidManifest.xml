@@ -39,6 +39,18 @@
                     android:pathPrefix="/callback"
                     android:scheme="twitchnitro" />
             </intent-filter>
+            <!-- Twitch web channel deep links (https/http, intentionally without autoVerify) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="twitch.tv" />
+                <data android:host="www.twitch.tv" />
+                <data android:host="m.twitch.tv" />
+                <data android:pathPrefix="/" />
+            </intent-filter>
         </activity>
 
         <service

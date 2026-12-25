@@ -82,10 +82,12 @@ import coil3.compose.AsyncImage
 import com.twitchnitro.app.player.FeedPreviewController
 import com.twitchnitro.app.player.FeedPreviewState
 import com.twitchnitro.app.player.ObserveFeedAutoplayPreview
+import com.twitchnitro.app.ui.components.CategoryGridSkeleton
 import com.twitchnitro.app.ui.components.ChannelAvatar
 import com.twitchnitro.app.ui.components.LiveDot
 import com.twitchnitro.app.ui.components.ScrollEdge
 import com.twitchnitro.app.ui.components.ScrollEdgeFadeOverlay
+import com.twitchnitro.app.ui.components.StreamFeedSkeletonList
 import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
@@ -327,13 +329,7 @@ fun BrowseScreen(
                     ) {
                         when {
                             state.isLoadingCategoryStreams && state.categoryStreams.isEmpty() -> {
-                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(
-                                        color = NitroColors.TwitchPurpleActive,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(26.dp),
-                                    )
-                                }
+                                StreamFeedSkeletonList(bottomContentPadding = bottomContentPadding)
                             }
 
                             state.categoryStreams.isEmpty() -> {
@@ -431,13 +427,7 @@ fun BrowseScreen(
                             ) {
                                 when {
                                     state.isLoadingCategories && state.categories.isEmpty() -> {
-                                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                            CircularProgressIndicator(
-                                                color = NitroColors.TwitchPurpleActive,
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(26.dp),
-                                            )
-                                        }
+                                        CategoryGridSkeleton(bottomContentPadding = bottomContentPadding)
                                     }
 
                                     state.categories.isEmpty() -> {
@@ -501,13 +491,7 @@ fun BrowseScreen(
                                     ) {
                                         when {
                                             state.isLoadingBrowseLive && state.browseLiveChannels.isEmpty() -> {
-                                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                    CircularProgressIndicator(
-                                                        color = NitroColors.TwitchPurpleActive,
-                                                        strokeWidth = 2.dp,
-                                                        modifier = Modifier.size(26.dp),
-                                                    )
-                                                }
+                                                StreamFeedSkeletonList(bottomContentPadding = bottomContentPadding)
                                             }
 
                                             state.browseLiveChannels.isEmpty() -> {

@@ -88,6 +88,7 @@ import com.twitchnitro.app.ui.components.FollowToggleButton
 import com.twitchnitro.app.ui.components.LiveDot
 import com.twitchnitro.app.ui.components.ScrollEdge
 import com.twitchnitro.app.ui.components.ScrollEdgeFadeOverlay
+import com.twitchnitro.app.ui.components.StreamFeedSkeletonList
 import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
@@ -204,16 +205,7 @@ fun HomeScreen(
             ) {
                 when {
                     state.isLoading && state.channels.isEmpty() -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(
-                                color = NitroColors.TwitchPurpleActive,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(26.dp),
-                            )
-                        }
+                        StreamFeedSkeletonList(bottomContentPadding = bottomContentPadding)
                     }
 
                     state.errorMessage != null && state.channels.isEmpty() -> {

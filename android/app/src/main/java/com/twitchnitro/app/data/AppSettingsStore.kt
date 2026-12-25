@@ -109,6 +109,20 @@ class AppSettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun replaceAll(settings: AppSettings) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_AMOLED_BLACK] = settings.amoledBlack
+            prefs[KEY_START_TAB] = settings.startTab.name
+            prefs[KEY_DEFAULT_WIFI_QUALITY] = settings.defaultWifiQuality.name
+            prefs[KEY_DEFAULT_CELLULAR_QUALITY] = settings.defaultCellularQuality.name
+            prefs[KEY_LIVE_PREVIEW_MODE] = settings.livePreviewMode.name
+        }
+    }
+
+    suspend fun resetToDefaults() {
+        replaceAll(AppSettings())
+    }
+
     companion object {
         private val KEY_AMOLED_BLACK = booleanPreferencesKey("amoled_black")
         private val KEY_START_TAB = stringPreferencesKey("start_tab")

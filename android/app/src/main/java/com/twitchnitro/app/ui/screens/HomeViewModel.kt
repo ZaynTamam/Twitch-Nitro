@@ -5,14 +5,18 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.twitchnitro.app.data.BackupImportSummary
 import com.twitchnitro.app.data.DefaultQualityPref
 import com.twitchnitro.app.data.LivePreviewMode
+import com.twitchnitro.app.data.NitroBackupPayload
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.SavedFavoriteChannel
 import com.twitchnitro.app.data.StartTab
 import com.twitchnitro.app.data.StoredCredentials
+import com.twitchnitro.app.data.encodeBackupJson
 import com.twitchnitro.app.data.suspendRunCatching
 import com.twitchnitro.app.data.toUserFriendlyMessage
+import com.twitchnitro.app.ui.components.MainNavTab
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -240,6 +244,64 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
     fun setLivePreviewMode(mode: LivePreviewMode) {
         viewModelScope.launch {
             suspendRunCatching { repo.setLivePreviewMode(mode) }
+        }
+    }
+
+    suspend fun exportBackupJson(): Result<Pair<String, Int>> = suspendRunCatching {
+        val payload = repo.buildBackupPayload()
+        encodeBackupJson(payload) to payload.localFollows.size
+    }
+
+    suspend fun importBackupPayload(payload: NitroBackupPayload): Result<BackupImportSummary> =
+        suspendRunCatching {
+            repo.applyBackupPayload(payload)
+        }
+
+    suspend fun resetSettingsToDefaults(): Result<Unit> = suspendRunCatching {
+        repo.resetPreferencesToDefaults()
+    }
+
+    /**
+     * Triggered strictly on `offline -> online` recovery. Refreshes the active tab ONLY
+     * when it is currently showing an error or empty list (never disturbs healthy feeds).
+     */
+    fun onNetworkRestored(selectedNavTab: MainNavTab) {
+        val state = _uiState.value
+        when (selectedNavTab) {
+            MainNavTab.Home -> {
+                if (state.errorMessage != null || (state.channels.isEmpty() && !state.isLoading)) {
+                    refreshFeed(isPullToRefresh = false)
+                }
+            }
+            MainNavTab.Browse -> {
+                when {
+                    state.searchQuery.trim().length >= 2 && state.searchError != null -> {
+                        onSearchQueryChanged(state.searchQuery)
+                    }
+                    state.selectedBrowseCategory != null -> {
+                        if (state.categoryStreamsError != null ||
+                            (state.categoryStreams.isEmpty() && !state.isLoadingCategoryStreams)
+                        ) {
+                            refreshSelectedBrowseCategory(isPullToRefresh = false)
+                        }
+                    }
+                    state.activeBrowseTab == BrowseTab.Categories -> {
+                        if (state.categoriesError != null ||
+                            (state.categories.isEmpty() && !state.isLoadingCategories)
+                        ) {
+                            refreshCategories(isPullToRefresh = false)
+                        }
+                    }
+                    else -> {
+                        if (state.browseLiveError != null ||
+                            (state.browseLiveChannels.isEmpty() && !state.isLoadingBrowseLive)
+                        ) {
+                            refreshBrowseLiveChannels(isPullToRefresh = false)
+                        }
+                    }
+                }
+            }
+            MainNavTab.Profile -> Unit
         }
     }
 

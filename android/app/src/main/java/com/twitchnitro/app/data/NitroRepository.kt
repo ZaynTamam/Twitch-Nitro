@@ -267,6 +267,66 @@ class NitroRepository(context: Context) {
         appSettingsStore.setLivePreviewMode(mode)
     }
 
+    /**
+     * Collects non-sensitive local state for JSON backup export.
+     * Explicitly excludes SecureTokenStore (tokens, PKCE, Client ID).
+     */
+    suspend fun buildBackupPayload(): NitroBackupPayload = withContext(Dispatchers.IO) {
+        val currentApp = appSettingsStore.loadInitial()
+        val currentChat = chatSettingsStore.loadInitial()
+        val currentFollows = localFollowStore.loadInitial()
+        NitroBackupPayload(
+            schemaVersion = BACKUP_SCHEMA_VERSION,
+            exportedAtEpochMs = System.currentTimeMillis(),
+            appVersion = BuildConfig.VERSION_NAME,
+            localFollows = currentFollows,
+            appSettings = currentApp,
+            chatSettings = currentChat,
+        )
+    }
+
+    /**
+     * Restores AppSettings & ChatSettings and merges LocalFollows without duplicates.
+     * Never touches SecureTokenStore.
+     */
+    suspend fun applyBackupPayload(payload: NitroBackupPayload): BackupImportSummary =
+        withContext(Dispatchers.IO) {
+            appSettingsStore.replaceAll(payload.appSettings)
+            _appSettings.value = payload.appSettings
+            NitroColors.setAmoled(payload.appSettings.amoledBlack)
+
+            chatSettingsStore.replaceAll(payload.chatSettings)
+            _chatSettings.value = payload.chatSettings
+
+            val persistedFollows = localFollowStore.loadInitial()
+            val (mergedFollows, addedCount) = mergeLocalFollows(
+                existing = persistedFollows,
+                incoming = payload.localFollows,
+            )
+            localFollowStore.saveFavorites(mergedFollows)
+            _localFavorites.value = mergedFollows
+
+            BackupImportSummary(
+                mergedTotalFollows = mergedFollows.size,
+                newlyAddedFollows = addedCount,
+            )
+        }
+
+    /**
+     * Resets AppSettingsStore and ChatSettingsStore to defaults without touching
+     * LocalFollowStore or SecureTokenStore.
+     */
+    suspend fun resetPreferencesToDefaults() = withContext(Dispatchers.IO) {
+        val defaultApp = AppSettings()
+        val defaultChat = ChatSettings()
+        appSettingsStore.resetToDefaults()
+        _appSettings.value = defaultApp
+        NitroColors.setAmoled(defaultApp.amoledBlack)
+
+        chatSettingsStore.resetToDefaults()
+        _chatSettings.value = defaultChat
+    }
+
     fun isOnCellularNetwork(): Boolean = isOnCellularNetwork(appContext)
 
     fun isOnUnmeteredWifi(): Boolean = isOnUnmeteredWifi(appContext)

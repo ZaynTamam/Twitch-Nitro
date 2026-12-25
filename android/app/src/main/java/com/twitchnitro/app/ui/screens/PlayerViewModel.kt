@@ -201,6 +201,27 @@ class PlayerViewModel(
         }
     }
 
+    /**
+     * Triggered strictly on `offline -> online` recovery.
+     * Never interrupts a healthy playing stream; only retries if the player is in an error state,
+     * and reconnects IRC chat when Expanded if disconnected.
+     */
+    fun onNetworkRestored(isChatVisible: Boolean) {
+        val state = _uiState.value
+        val hasPlaybackError = state.resolveError != null || state.playback.errorMessage != null
+        val isHealthyPlaying = state.playback.isPlaying && state.playback.errorMessage == null
+        if (hasPlaybackError && !isHealthyPlaying && !state.isResolvingStream) {
+            resolveAndPlay()
+        }
+        if (isChatVisible &&
+            isChatActive &&
+            state.chatState != FfiChatConnectionState.CONNECTED &&
+            state.chatState != FfiChatConnectionState.CONNECTING
+        ) {
+            startChatJob()
+        }
+    }
+
     private fun stopChatJob() {
         chatJob?.cancel()
         chatJob = null
