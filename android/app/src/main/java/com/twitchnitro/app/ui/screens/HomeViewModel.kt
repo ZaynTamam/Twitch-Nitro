@@ -12,6 +12,7 @@ import com.twitchnitro.app.data.SavedFavoriteChannel
 import com.twitchnitro.app.data.StartTab
 import com.twitchnitro.app.data.StoredCredentials
 import com.twitchnitro.app.data.suspendRunCatching
+import com.twitchnitro.app.data.toUserFriendlyMessage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -345,7 +346,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                             it.copy(
                                 isLoadingBrowseLive = false,
                                 isRefreshingBrowseLive = false,
-                                browseLiveError = err.message ?: "Unable to load live channels",
+                                browseLiveError = err.toUserFriendlyMessage(),
                             )
                         }
                     },
@@ -392,7 +393,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                                 it.copy(
                                     isLoadingCategories = false,
                                     isRefreshingCategories = false,
-                                    categoriesError = err.message ?: "Unable to load categories",
+                                    categoriesError = err.toUserFriendlyMessage(),
                                 )
                             }
                         },
@@ -455,7 +456,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                             it.copy(
                                 isLoadingCategoryStreams = false,
                                 isRefreshingCategoryStreams = false,
-                                categoryStreamsError = err.message ?: "Unable to load category streams",
+                                categoryStreamsError = err.toUserFriendlyMessage(),
                             )
                         }
                     },
@@ -531,7 +532,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                             it.copy(
                                 isLoading = false,
                                 isRefreshing = false,
-                                errorMessage = err.message ?: "Unable to load live channels",
+                                errorMessage = err.toUserFriendlyMessage(),
                             )
                         }
                     },
@@ -584,7 +585,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                         _uiState.update {
                             it.copy(
                                 isSearching = false,
-                                searchError = err.message ?: "Search failed",
+                                searchError = err.toUserFriendlyMessage(),
                             )
                         }
                     },
@@ -670,7 +671,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                                 loginFlow = it.loginFlow.copy(
                                     isLoading = false,
                                     statusText = null,
-                                    errorText = err.message ?: "PKCE sign-in failed",
+                                    errorText = err.toUserFriendlyMessage(),
                                 ),
                             )
                         }
@@ -743,7 +744,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                                     isOpen = true,
                                     isLoading = false,
                                     statusText = null,
-                                    errorText = err.message ?: "Token exchange failed",
+                                    errorText = err.toUserFriendlyMessage(),
                                 ),
                             )
                         }

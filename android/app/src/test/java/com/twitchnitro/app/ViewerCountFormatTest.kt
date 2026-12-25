@@ -11,6 +11,8 @@ import com.twitchnitro.app.data.decodeLocalFollows
 import com.twitchnitro.app.data.decodePendingPkce
 import com.twitchnitro.app.data.encodeLocalFollows
 import com.twitchnitro.app.data.encodePendingPkce
+import com.twitchnitro.app.data.retryOnTransientNetwork
+import com.twitchnitro.app.data.toUserFriendlyMessage
 import com.twitchnitro.app.data.toggleLocalFollowList
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.QualityOption
@@ -39,11 +41,15 @@ import com.twitchnitro.app.ui.screens.formatRoomStateSummary
 import com.twitchnitro.app.ui.screens.mergeChatBuffer
 import com.twitchnitro.app.ui.screens.parseStartedAtEpochMs
 import java.time.ZoneOffset
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import uniffi.twitch_ffi.FfiException
 
 class ViewerCountFormatTest {
     private fun msg(id: String, text: String = id, isEmote: Boolean = false): ChatMessageUi =
@@ -407,6 +413,123 @@ class ViewerCountFormatTest {
 
         // Empty list -> null
         assertNull(selectDominantVisibleCardKey(emptyList(), viewportStart, viewportEnd))
+    }
+
+    @Test
+    fun retryOnTransientNetworkSucceedsOnSecondRetryWithExpectedBackoff() = runBlocking {
+        var attempts = 0
+        val delays = mutableListOf<Long>()
+        val result = retryOnTransientNetwork(
+            isOnline = { true },
+            delayFn = { delays.add(it) },
+        ) {
+            attempts += 1
+            if (attempts < 3) {
+                throw FfiException.Network("error sending request for url (https://gql.twitch.tv/gql)")
+            }
+            "ok"
+        }
+
+        assertEquals("ok", result)
+        assertEquals(3, attempts)
+        assertEquals(listOf(400L, 900L), delays)
+    }
+
+    @Test
+    fun retryOnTransientNetworkFailsAfterThreeAttemptsOnPersistentNetworkError() = runBlocking {
+        var attempts = 0
+        val delays = mutableListOf<Long>()
+        try {
+            retryOnTransientNetwork(
+                isOnline = { true },
+                delayFn = { delays.add(it) },
+            ) {
+                attempts += 1
+                throw FfiException.Network("dns timeout")
+            }
+            fail("Expected FfiException.Network to be rethrown")
+        } catch (_: FfiException.Network) {
+            // Expected
+        }
+
+        assertEquals(3, attempts)
+        assertEquals(listOf(400L, 900L), delays)
+    }
+
+    @Test
+    fun retryOnTransientNetworkDoesNotRetryHttpStatusChannelOfflineOrCancellation() = runBlocking {
+        val nonRetryable: List<Throwable> = listOf(
+            FfiException.HttpStatus(503u, "service unavailable"),
+            FfiException.ChannelOffline("offline"),
+            CancellationException("cancelled"),
+        )
+        for (error in nonRetryable) {
+            var attempts = 0
+            val delays = mutableListOf<Long>()
+            try {
+                retryOnTransientNetwork(
+                    isOnline = { true },
+                    delayFn = { delays.add(it) },
+                ) {
+                    attempts += 1
+                    throw error
+                }
+                fail("Expected exception to be rethrown: $error")
+            } catch (thrown: Throwable) {
+                assertEquals(error::class.java, thrown::class.java)
+            }
+            assertEquals("Should attempt once for ${error::class.java.simpleName}", 1, attempts)
+            assertTrue("Should not delay for ${error::class.java.simpleName}", delays.isEmpty())
+        }
+    }
+
+    @Test
+    fun retryOnTransientNetworkFastFailsWhenOffline() = runBlocking {
+        var attempts = 0
+        val delays = mutableListOf<Long>()
+        try {
+            retryOnTransientNetwork(
+                isOnline = { false },
+                delayFn = { delays.add(it) },
+            ) {
+                attempts += 1
+                throw FfiException.Network("network unreachable")
+            }
+            fail("Expected FfiException.Network on offline fast-fail")
+        } catch (_: FfiException.Network) {
+            // Expected
+        }
+
+        assertEquals(1, attempts)
+        assertTrue(delays.isEmpty())
+    }
+
+    @Test
+    fun errorMapperFormatsUserFriendlyMessagesWithoutLeakingRawFfiDetails() {
+        val netMsg = FfiException.Network("error sending request for url (https://gql.twitch.tv/gql)")
+            .toUserFriendlyMessage()
+        assertEquals("Couldn't reach Twitch. Check your connection and try again.", netMsg)
+        assertFalse(netMsg.contains("msg="))
+        assertFalse(netMsg.contains("https://"))
+
+        assertEquals(
+            "Twitch is temporarily unavailable (HTTP 503).",
+            FfiException.HttpStatus(503u, "bad gateway").toUserFriendlyMessage(),
+        )
+        assertEquals(
+            "Too many requests. Please wait a moment.",
+            FfiException.HttpStatus(429u, "rate limited").toUserFriendlyMessage(),
+        )
+        assertEquals(
+            "This channel is offline.",
+            FfiException.ChannelOffline("chan").toUserFriendlyMessage(),
+        )
+
+        val fallbackMsg = IllegalStateException("msg=internal error https://gql.twitch.tv/gql")
+            .toUserFriendlyMessage()
+        assertEquals("Something went wrong. Please try again.", fallbackMsg)
+        assertFalse(fallbackMsg.contains("msg="))
+        assertFalse(fallbackMsg.contains("https://"))
     }
 
     @Test

@@ -8,6 +8,7 @@ import com.twitchnitro.app.data.ChatFontSizePreset
 import com.twitchnitro.app.data.ChatSettings
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.suspendRunCatching
+import com.twitchnitro.app.data.toUserFriendlyMessage
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.player.VideoPlayerEngine
@@ -267,7 +268,7 @@ class PlayerViewModel(
                         _uiState.update {
                             it.copy(
                                 isResolvingStream = false,
-                                resolveError = err.message ?: "Stream unavailable",
+                                resolveError = err.toUserFriendlyMessage(),
                             )
                         }
                     },
@@ -295,7 +296,7 @@ class PlayerViewModel(
                     _uiState.update {
                         it.copy(
                             chatState = FfiChatConnectionState.DISCONNECTED,
-                            chatError = err.message ?: "Chat unavailable",
+                            chatError = err.toUserFriendlyMessage(),
                         )
                     }
                     return@launch
@@ -460,7 +461,7 @@ class PlayerViewModel(
                     session.sendMessage(text)
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(chatError = err.message ?: "Failed to send message") }
+                _uiState.update { it.copy(chatError = err.toUserFriendlyMessage()) }
             }
         }
     }

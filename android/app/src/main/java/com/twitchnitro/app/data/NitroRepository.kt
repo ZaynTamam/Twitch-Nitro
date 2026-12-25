@@ -271,13 +271,17 @@ class NitroRepository(context: Context) {
 
     fun isOnUnmeteredWifi(): Boolean = isOnUnmeteredWifi(appContext)
 
+    fun isOnline(): Boolean = hasInternetCapability(appContext)
+
     suspend fun fetchPublicTopStreams(
         limit: UInt = 30u,
         language: String? = null,
     ): List<FfiLiveChannel> =
         withContext(Dispatchers.IO) {
             val t0 = SystemClock.elapsedRealtime()
-            val list = client.getPublicTopStreams(limit, language)
+            val list = retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.getPublicTopStreams(limit, language)
+            }
             StartupProfiler.markFirstGqlComplete("getPublicTopStreams", SystemClock.elapsedRealtime() - t0, list.size)
             list
         }
@@ -285,7 +289,9 @@ class NitroRepository(context: Context) {
     suspend fun fetchTopCategories(limit: UInt = 30u): List<FfiCategory> =
         withContext(Dispatchers.IO) {
             val t0 = SystemClock.elapsedRealtime()
-            val list = client.getTopCategories(limit)
+            val list = retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.getTopCategories(limit)
+            }
             StartupProfiler.markFirstGqlComplete("getTopCategories", SystemClock.elapsedRealtime() - t0, list.size)
             list
         }
@@ -296,13 +302,17 @@ class NitroRepository(context: Context) {
         language: String? = null,
     ): List<FfiLiveChannel> =
         withContext(Dispatchers.IO) {
-            client.getLiveStreamsByCategory(categoryName, limit, language)
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.getLiveStreamsByCategory(categoryName, limit, language)
+            }
         }
 
     suspend fun fetchLiveStreamsByLogins(logins: List<String>): List<FfiLiveChannel> =
         withContext(Dispatchers.IO) {
             if (logins.isEmpty()) return@withContext emptyList()
-            client.getLiveStreamsByLogins(logins)
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.getLiveStreamsByLogins(logins)
+            }
         }
 
     suspend fun searchChannels(query: String, liveOnly: Boolean = false): List<FfiChannelSearchItem> =
@@ -310,37 +320,52 @@ class NitroRepository(context: Context) {
             val creds = _credentials.value
             if (creds != null) {
                 try {
-                    return@withContext client.searchChannels(
-                        query = query,
-                        clientId = creds.clientId,
-                        accessToken = creds.accessToken,
-                        liveOnly = liveOnly,
-                    )
+                    return@withContext retryOnTransientNetwork(isOnline = ::isOnline) {
+                        client.searchChannels(
+                            query = query,
+                            clientId = creds.clientId,
+                            accessToken = creds.accessToken,
+                            liveOnly = liveOnly,
+                        )
+                    }
                 } catch (_: FfiException.Unauthorized) {
                     val refreshed = tryRefresh(creds)
                     if (refreshed != null) {
-                        return@withContext client.searchChannels(
-                            query = query,
-                            clientId = refreshed.clientId,
-                            accessToken = refreshed.accessToken,
-                            liveOnly = liveOnly,
-                        )
+                        return@withContext retryOnTransientNetwork(isOnline = ::isOnline) {
+                            client.searchChannels(
+                                query = query,
+                                clientId = refreshed.clientId,
+                                accessToken = refreshed.accessToken,
+                                liveOnly = liveOnly,
+                            )
+                        }
                     }
                     // Fall back to public directory search if refresh is unavailable.
                 }
             }
-            client.searchChannels(
-                query = query,
-                clientId = null,
-                accessToken = null,
-                liveOnly = liveOnly,
-            )
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.searchChannels(
+                    query = query,
+                    clientId = null,
+                    accessToken = null,
+                    liveOnly = liveOnly,
+                )
+            }
         }
 
-    suspend fun resolveStream(channelLogin: String): FfiResolvedStream =
+    suspend fun resolveStream(
+        channelLogin: String,
+        allowNetworkRetry: Boolean = true,
+    ): FfiResolvedStream =
         withContext(Dispatchers.IO) {
             // Never pass third-party app OAuth tokens to public web GQL resolver (BUG-02).
-            client.resolveStream(channelLogin, null)
+            if (allowNetworkRetry) {
+                retryOnTransientNetwork(isOnline = ::isOnline) {
+                    client.resolveStream(channelLogin, null)
+                }
+            } else {
+                client.resolveStream(channelLogin, null)
+            }
         }
 
     suspend fun joinChat(channelLogin: String, broadcasterId: String?): FfiChatSession =
