@@ -63,6 +63,33 @@ pub struct ChannelSearchItem {
     pub is_partner: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum SearchSuggestionKind {
+    LiveChannel,
+    OfflineChannel,
+    Category,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SearchSuggestionItem {
+    pub kind: SearchSuggestionKind,
+    pub id: String,
+    pub title: String,
+    pub login: Option<String>,
+    pub subtitle: Option<String>,
+    pub stream_title: Option<String>,
+    pub image_url: String,
+    pub is_partner: bool,
+    pub viewer_count: Option<u64>,
+    pub follower_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SearchSuggestions {
+    pub text_suggestions: Vec<String>,
+    pub items: Vec<SearchSuggestionItem>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CategoryInfo {
     pub id: String,

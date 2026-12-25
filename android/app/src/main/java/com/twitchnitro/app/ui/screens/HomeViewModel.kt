@@ -11,6 +11,8 @@ import com.twitchnitro.app.data.LivePreviewMode
 import com.twitchnitro.app.data.NitroBackupPayload
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.SavedFavoriteChannel
+import com.twitchnitro.app.data.SearchSessionCache
+import com.twitchnitro.app.data.SearchSuggestionSeqGuard
 import com.twitchnitro.app.data.StartTab
 import com.twitchnitro.app.data.StoredCredentials
 import com.twitchnitro.app.data.encodeBackupJson
@@ -27,6 +29,9 @@ import kotlinx.coroutines.launch
 import uniffi.twitch_ffi.FfiCategory
 import uniffi.twitch_ffi.FfiChannelSearchItem
 import uniffi.twitch_ffi.FfiLiveChannel
+import uniffi.twitch_ffi.FfiSearchSuggestionItem
+import uniffi.twitch_ffi.FfiSearchSuggestionKind
+import uniffi.twitch_ffi.FfiSearchSuggestions
 
 enum class FeedTab {
     Following,
@@ -37,6 +42,38 @@ enum class BrowseTab {
     Categories,
     LiveChannels,
 }
+
+enum class SearchMode {
+    Idle,
+    Suggesting,
+    Submitted,
+}
+
+enum class SearchSuggestionKindUi {
+    LiveChannel,
+    OfflineChannel,
+    Category,
+}
+
+@Immutable
+data class SearchSuggestionItemUi(
+    val kind: SearchSuggestionKindUi,
+    val id: String,
+    val title: String,
+    val login: String?,
+    val subtitle: String?,
+    val streamTitle: String?,
+    val imageUrl: String,
+    val isPartner: Boolean,
+    val viewerCount: Long?,
+    val followerCount: Long?,
+)
+
+@Immutable
+data class SearchSuggestionsUi(
+    val textSuggestions: List<String> = emptyList(),
+    val items: List<SearchSuggestionItemUi> = emptyList(),
+)
 
 enum class BrowseLanguage(val code: String?, val label: String) {
     All(null, "All"),
@@ -119,7 +156,14 @@ data class HomeUiState(
     val isRefreshingCategoryStreams: Boolean = false,
     val categoryStreamsError: String? = null,
     val isSearchActive: Boolean = false,
+    val searchMode: SearchMode = SearchMode.Idle,
     val searchQuery: String = "",
+    val recentSearches: List<String> = emptyList(),
+    val searchTextSuggestions: List<String> = emptyList(),
+    val searchSuggestionItems: List<SearchSuggestionItemUi> = emptyList(),
+    val isLoadingSuggestions: Boolean = false,
+    val showSuggestionsShimmer: Boolean = false,
+    val suggestionError: String? = null,
     val isSearching: Boolean = false,
     val searchResults: List<SearchResultUi> = emptyList(),
     val searchError: String? = null,
@@ -133,10 +177,13 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
 
     private var feedJob: Job? = null
     private var searchJob: Job? = null
+    private var suggestionJob: Job? = null
     private var categoriesJob: Job? = null
     private var categoryStreamsJob: Job? = null
     private var browseLiveJob: Job? = null
     private var userSelectedFeedTab: Boolean = false
+    private val suggestionCache = SearchSessionCache<SearchSuggestionsUi>(maxEntries = 20)
+    private val suggestionSeqGuard = SearchSuggestionSeqGuard()
 
     init {
         viewModelScope.launch {
@@ -145,6 +192,11 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                 _uiState.update {
                     it.copy(loginFlow = it.loginFlow.copy(clientIdInput = savedClientId))
                 }
+            }
+        }
+        viewModelScope.launch {
+            repo.recentSearches.collect { recent ->
+                _uiState.update { it.copy(recentSearches = recent) }
             }
         }
         viewModelScope.launch {
@@ -275,7 +327,10 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
             }
             MainNavTab.Browse -> {
                 when {
-                    state.searchQuery.trim().length >= 2 && state.searchError != null -> {
+                    state.isSearchActive && state.searchMode == SearchMode.Submitted && state.searchError != null -> {
+                        submitSearch(state.searchQuery)
+                    }
+                    state.isSearchActive && state.searchMode == SearchMode.Suggesting && state.suggestionError != null -> {
                         onSearchQueryChanged(state.searchQuery)
                     }
                     state.selectedBrowseCategory != null -> {
@@ -607,43 +662,189 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
         }
     }
 
-    fun toggleSearch(active: Boolean) {
+    fun enterSearchMode() {
+        repo.ensureSearchHistoryLoaded()
+        _uiState.update { state ->
+            val nextMode = if (state.searchQuery.trim().isEmpty()) {
+                SearchMode.Idle
+            } else if (state.searchMode == SearchMode.Idle) {
+                SearchMode.Suggesting
+            } else {
+                state.searchMode
+            }
+            state.copy(
+                isSearchActive = true,
+                searchMode = nextMode,
+            )
+        }
+    }
+
+    fun exitSearchMode() {
+        suggestionJob?.cancel()
         searchJob?.cancel()
+        suggestionSeqGuard.next()
         _uiState.update {
             it.copy(
-                isSearchActive = active,
-                searchQuery = if (active) it.searchQuery else "",
-                searchResults = if (active) it.searchResults else emptyList(),
+                isSearchActive = false,
+                searchMode = SearchMode.Idle,
+                searchQuery = "",
+                searchTextSuggestions = emptyList(),
+                searchSuggestionItems = emptyList(),
+                isLoadingSuggestions = false,
+                showSuggestionsShimmer = false,
+                suggestionError = null,
                 isSearching = false,
+                searchResults = emptyList(),
                 searchError = null,
             )
         }
     }
 
+    fun toggleSearch(active: Boolean) {
+        if (active) enterSearchMode() else exitSearchMode()
+    }
+
     fun onSearchQueryChanged(query: String) {
-        _uiState.update { it.copy(searchQuery = query, searchError = null) }
+        suggestionJob?.cancel()
         searchJob?.cancel()
+        val seq = suggestionSeqGuard.next()
         val trimmed = query.trim()
-        if (trimmed.length < 2) {
-            _uiState.update { it.copy(searchResults = emptyList(), isSearching = false) }
+        if (trimmed.isEmpty()) {
+            repo.ensureSearchHistoryLoaded()
+            _uiState.update {
+                it.copy(
+                    isSearchActive = true,
+                    searchMode = SearchMode.Idle,
+                    searchQuery = query,
+                    searchTextSuggestions = emptyList(),
+                    searchSuggestionItems = emptyList(),
+                    isLoadingSuggestions = false,
+                    showSuggestionsShimmer = false,
+                    suggestionError = null,
+                    isSearching = false,
+                    searchResults = emptyList(),
+                    searchError = null,
+                )
+            }
             return
         }
+
+        val cached = suggestionCache.get(trimmed)
+        if (cached != null) {
+            _uiState.update {
+                it.copy(
+                    isSearchActive = true,
+                    searchMode = SearchMode.Suggesting,
+                    searchQuery = query,
+                    searchTextSuggestions = cached.textSuggestions,
+                    searchSuggestionItems = cached.items,
+                    isLoadingSuggestions = false,
+                    showSuggestionsShimmer = false,
+                    suggestionError = null,
+                    isSearching = false,
+                    searchError = null,
+                )
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                isSearchActive = true,
+                searchMode = SearchMode.Suggesting,
+                searchQuery = query,
+                isLoadingSuggestions = true,
+                showSuggestionsShimmer = false,
+                suggestionError = null,
+                isSearching = false,
+                searchError = null,
+            )
+        }
+
+        suggestionJob = viewModelScope.launch {
+            delay(SEARCH_DEBOUNCE_MS)
+            if (!suggestionSeqGuard.isCurrent(seq)) return@launch
+
+            val shimmerJob = launch {
+                delay(SUGGESTION_SHIMMER_DELAY_MS)
+                if (suggestionSeqGuard.isCurrent(seq) && _uiState.value.searchSuggestionItems.isEmpty()) {
+                    _uiState.update { it.copy(showSuggestionsShimmer = true) }
+                }
+            }
+
+            val result = suspendRunCatching {
+                repo.fetchSearchSuggestions(trimmed, limit = 12u)
+            }
+            shimmerJob.cancel()
+            if (!suggestionSeqGuard.isCurrent(seq)) return@launch
+
+            result.fold(
+                onSuccess = { ffi ->
+                    val mapped = toSuggestionsUi(ffi)
+                    suggestionCache.put(trimmed, mapped)
+                    _uiState.update {
+                        it.copy(
+                            searchTextSuggestions = mapped.textSuggestions,
+                            searchSuggestionItems = mapped.items,
+                            isLoadingSuggestions = false,
+                            showSuggestionsShimmer = false,
+                            suggestionError = null,
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingSuggestions = false,
+                            showSuggestionsShimmer = false,
+                            suggestionError = err.toUserFriendlyMessage(),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun submitSearch(rawQuery: String = _uiState.value.searchQuery) {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return
+        suggestionJob?.cancel()
+        searchJob?.cancel()
+        suggestionSeqGuard.next()
+        recordRecentSearch(trimmed)
+        _uiState.update {
+            it.copy(
+                isSearchActive = true,
+                searchMode = SearchMode.Submitted,
+                searchQuery = trimmed,
+                isLoadingSuggestions = false,
+                showSuggestionsShimmer = false,
+                suggestionError = null,
+                isSearching = true,
+                searchError = null,
+            )
+        }
         searchJob = viewModelScope.launch {
-            delay(300L)
-            _uiState.update { it.copy(isSearching = true, searchError = null) }
             suspendRunCatching { repo.searchChannels(trimmed, liveOnly = false) }
                 .fold(
                     onSuccess = { list ->
-                        if (_uiState.value.searchQuery.trim() != trimmed) return@fold
+                        val state = _uiState.value
+                        if (state.searchMode != SearchMode.Submitted || state.searchQuery.trim() != trimmed) {
+                            return@fold
+                        }
                         _uiState.update {
                             it.copy(
                                 isSearching = false,
                                 searchResults = list.map(::toSearchUi),
+                                searchError = null,
                             )
                         }
                     },
                     onFailure = { err ->
-                        if (_uiState.value.searchQuery.trim() != trimmed) return@fold
+                        val state = _uiState.value
+                        if (state.searchMode != SearchMode.Submitted || state.searchQuery.trim() != trimmed) {
+                            return@fold
+                        }
                         _uiState.update {
                             it.copy(
                                 isSearching = false,
@@ -652,6 +853,26 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                         }
                     },
                 )
+        }
+    }
+
+    fun recordRecentSearch(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            suspendRunCatching { repo.addRecentSearch(trimmed) }
+        }
+    }
+
+    fun removeRecentSearch(query: String) {
+        viewModelScope.launch {
+            suspendRunCatching { repo.removeRecentSearch(query) }
+        }
+    }
+
+    fun clearRecentSearches() {
+        viewModelScope.launch {
+            suspendRunCatching { repo.clearRecentSearches() }
         }
     }
 
@@ -857,8 +1078,36 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
         tags = c.tags,
     )
 
+    private fun toSuggestionsUi(ffi: FfiSearchSuggestions): SearchSuggestionsUi = SearchSuggestionsUi(
+        textSuggestions = ffi.textSuggestions,
+        items = ffi.items.map(::toSuggestionItemUi),
+    )
+
+    private fun toSuggestionItemUi(item: FfiSearchSuggestionItem): SearchSuggestionItemUi =
+        SearchSuggestionItemUi(
+            kind = when (item.kind) {
+                FfiSearchSuggestionKind.LIVE_CHANNEL -> SearchSuggestionKindUi.LiveChannel
+                FfiSearchSuggestionKind.OFFLINE_CHANNEL -> SearchSuggestionKindUi.OfflineChannel
+                FfiSearchSuggestionKind.CATEGORY -> SearchSuggestionKindUi.Category
+            },
+            id = item.id,
+            title = item.title,
+            login = item.login,
+            subtitle = item.subtitle,
+            streamTitle = item.streamTitle,
+            imageUrl = item.imageUrl,
+            isPartner = item.isPartner,
+            viewerCount = item.viewerCount?.toLong(),
+            followerCount = item.followerCount?.toLong(),
+        )
+
     class Factory(private val repo: NitroRepository) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = HomeViewModel(repo) as T
+    }
+
+    companion object {
+        private const val SEARCH_DEBOUNCE_MS = 280L
+        private const val SUGGESTION_SHIMMER_DELAY_MS = 150L
     }
 }

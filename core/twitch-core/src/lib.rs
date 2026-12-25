@@ -19,7 +19,7 @@ use crate::irc::{ChatAuth, ChatSessionHandle};
 use crate::models::{
     AuthSession, AuthUser, CategoryInfo, ChannelClip, ChannelProfile, ChannelScheduleSegment,
     ChannelSearchItem, ChannelVideo, ClipPeriod, DeviceCodeChallenge, LiveChannel, PkceAuthRequest,
-    ResolvedClip, ResolvedStream, ResolvedVod,
+    ResolvedClip, ResolvedStream, ResolvedVod, SearchSuggestions,
 };
 use crate::resolver::{FallbackStreamResolver, StreamResolver};
 use crate::ring_buffer::DEFAULT_CHAT_CAPACITY;
@@ -250,6 +250,14 @@ impl TwitchCore {
             results.retain(|c| c.is_live);
         }
         Ok(results)
+    }
+
+    pub async fn fetch_search_suggestions(
+        &self,
+        query: &str,
+        limit: u32,
+    ) -> Result<SearchSuggestions, CoreError> {
+        helix::get_search_suggestions(&self.http, query, limit).await
     }
 
     pub async fn resolve_stream(

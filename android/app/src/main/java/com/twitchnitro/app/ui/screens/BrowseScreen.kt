@@ -3,6 +3,7 @@ package com.twitchnitro.app.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -12,13 +13,13 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -35,8 +36,14 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -55,12 +62,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -73,12 +85,19 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.twitchnitro.app.data.normalizeDirectJumpLogin
 import com.twitchnitro.app.player.FeedPreviewController
 import com.twitchnitro.app.player.FeedPreviewState
 import com.twitchnitro.app.player.ObserveFeedAutoplayPreview
@@ -92,6 +111,7 @@ import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
 import com.twitchnitro.app.ui.components.pressScale
+import com.twitchnitro.app.ui.components.rememberNitroShimmerBrush
 import com.twitchnitro.app.ui.theme.NitroColors
 import com.twitchnitro.app.ui.theme.NitroMotion
 
@@ -117,7 +137,13 @@ fun BrowseScreen(
     onOpenCategory: (String) -> Unit,
     onRefreshCategoryStreams: () -> Unit,
     onClearCategory: () -> Unit,
+    onEnterSearchMode: () -> Unit = {},
+    onExitSearchMode: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
+    onSubmitSearch: (String) -> Unit = {},
+    onRecordRecentSearch: (String) -> Unit = {},
+    onRemoveRecentSearch: (String) -> Unit = {},
+    onClearRecentSearches: () -> Unit = {},
     onRefreshLiveChannels: () -> Unit,
     onToggleFollow: (login: String, displayName: String, avatarUrl: String, isPartner: Boolean) -> Unit,
     onOpenChannel: (login: String, displayName: String, broadcasterId: String, title: String, viewerCount: Long, avatarUrl: String, isPartner: Boolean) -> Unit,
@@ -125,16 +151,56 @@ fun BrowseScreen(
     modifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val searchFocusRequester = remember { FocusRequester() }
+    var isSearchFieldFocused by remember { mutableStateOf(false) }
+    val latestIsSearchFieldFocused by rememberUpdatedState(isSearchFieldFocused)
+    val searchTextFieldState = rememberTextFieldState(initialText = state.searchQuery)
+    val latestSearchQuery by rememberUpdatedState(state.searchQuery)
+    val latestOnSearchQueryChange by rememberUpdatedState(onSearchQueryChange)
+    val isSearchActive = state.isSearchActive
     val hasSearchQuery = state.searchQuery.isNotEmpty()
-    val hasSelectedCategory = state.selectedBrowseCategory != null && !hasSearchQuery
+    val hasSelectedCategory = state.selectedBrowseCategory != null && !isSearchActive
     val isSignedOut = state.credentials == null
     val categoriesGridState = rememberLazyGridState()
     val categoryStreamsListState = rememberLazyListState()
     val browseLiveListState = rememberLazyListState()
 
+    val dismissKeyboard: () -> Unit = remember(keyboardController, focusManager) {
+        {
+            keyboardController?.hide()
+            focusManager.clearFocus()
+        }
+    }
+
+    LaunchedEffect(state.searchQuery) {
+        if (searchTextFieldState.text.toString() != state.searchQuery) {
+            searchTextFieldState.setTextAndPlaceCursorAtEnd(state.searchQuery)
+        }
+    }
+
+    LaunchedEffect(searchTextFieldState) {
+        snapshotFlow { searchTextFieldState.text.toString() }.collect { typed ->
+            if (typed != latestSearchQuery) {
+                latestOnSearchQueryChange(typed)
+            }
+        }
+    }
+
+    LaunchedEffect(isSearchActive) {
+        if (isSearchActive) {
+            try {
+                searchFocusRequester.requestFocus()
+            } catch (_: IllegalStateException) {
+                // Focus node not yet attached.
+            }
+            keyboardController?.show()
+        }
+    }
+
     val latestOnFeedScroll by rememberUpdatedState(onFeedScrollDelta)
     val isBrowseAtTop by remember(
-        hasSearchQuery,
+        isSearchActive,
         hasSelectedCategory,
         state.activeBrowseTab,
         categoriesGridState,
@@ -143,7 +209,7 @@ fun BrowseScreen(
     ) {
         derivedStateOf {
             when {
-                hasSearchQuery -> true
+                isSearchActive -> true
                 hasSelectedCategory ->
                     categoryStreamsListState.firstVisibleItemIndex == 0 &&
                         categoryStreamsListState.firstVisibleItemScrollOffset == 0
@@ -177,8 +243,22 @@ fun BrowseScreen(
         }
     }
 
+    val keyboardDismissScrollConnection = remember(dismissKeyboard) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput &&
+                    kotlin.math.abs(available.y) > 4f &&
+                    latestIsSearchFieldFocused
+                ) {
+                    dismissKeyboard()
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
     val isCategoryDetailFeed = hasSelectedCategory && state.categoryStreams.isNotEmpty()
-    val isLiveChannelsFeed = !hasSearchQuery &&
+    val isLiveChannelsFeed = !isSearchActive &&
         !hasSelectedCategory &&
         state.activeBrowseTab == BrowseTab.LiveChannels &&
         state.browseLiveChannels.isNotEmpty()
@@ -196,13 +276,13 @@ fun BrowseScreen(
 
     // Priority order (innermost/last-composed runs first):
     // 1. Category drill-down -> closes category filter back to Categories grid
-    // 2. Active search query -> clears search query back to Browse
+    // 2. Active search mode -> closes search cleanly back to Browse
     BackHandler(enabled = hasSelectedCategory) {
         onClearCategory()
     }
-    BackHandler(enabled = hasSearchQuery) {
-        focusManager.clearFocus()
-        onSearchQueryChange("")
+    BackHandler(enabled = isSearchActive) {
+        dismissKeyboard()
+        onExitSearchMode()
     }
 
     Column(
@@ -211,71 +291,228 @@ fun BrowseScreen(
             .background(NitroColors.Background)
             .statusBarsPadding(),
     ) {
-        // Full-width Browse Search Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .height(40.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(NitroColors.SearchSurface)
-                .padding(start = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = "Search channels",
-                tint = NitroColors.TextPrimary,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Box(modifier = Modifier.weight(1f)) {
-                if (state.searchQuery.isEmpty()) {
-                    Text(
-                        text = "Search",
-                        color = NitroColors.TextSecondary,
-                        fontSize = 15.sp,
-                    )
-                }
-                BasicTextField(
-                    value = state.searchQuery,
-                    onValueChange = onSearchQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = NitroColors.TextPrimary,
-                        fontSize = 15.sp,
-                    ),
-                    cursorBrush = SolidColor(NitroColors.TwitchPurpleActive),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (hasSearchQuery) {
+        val searchBarFill = if (NitroColors.isAmoled) Color(0xFF2C2C33) else NitroColors.SearchSurface
+        if (isSearchActive) {
+            // Active Dedicated Search Header: Chevron (<) + Auto-focused Search field + Inverted Clear (X)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 IconButton(
                     onClick = {
-                        onSearchQueryChange("")
-                        focusManager.clearFocus()
+                        dismissKeyboard()
+                        onExitSearchMode()
                     },
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(44.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Clear search",
-                        tint = NitroColors.TextSecondary,
-                        modifier = Modifier.size(18.dp),
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                        contentDescription = "Exit search",
+                        tint = NitroColors.TextPrimary,
+                        modifier = Modifier.size(28.dp),
                     )
                 }
+                Spacer(modifier = Modifier.width(2.dp))
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(searchBarFill)
+                        .padding(start = 12.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (state.searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search",
+                                color = NitroColors.TextSecondary,
+                                fontSize = 16.sp,
+                            )
+                        }
+                        BasicTextField(
+                            state = searchTextFieldState,
+                            lineLimits = TextFieldLineLimits.SingleLine,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = NitroColors.TextPrimary,
+                                fontSize = 16.sp,
+                            ),
+                            cursorBrush = SolidColor(NitroColors.TwitchPurpleActive),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            onKeyboardAction = {
+                                dismissKeyboard()
+                                onSubmitSearch(searchTextFieldState.text.toString())
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(searchFocusRequester)
+                                .onFocusChanged { isSearchFieldFocused = it.isFocused },
+                        )
+                    }
+                    if (hasSearchQuery) {
+                        IconButton(
+                            onClick = {
+                                searchTextFieldState.setTextAndPlaceCursorAtEnd("")
+                                onSearchQueryChange("")
+                                try {
+                                    searchFocusRequester.requestFocus()
+                                } catch (_: IllegalStateException) {
+                                    // Focus node not yet attached.
+                                }
+                                keyboardController?.show()
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFB4B4C0)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear search",
+                                    tint = Color(0xFF18181B),
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Inactive Browse Search Bar: tap anywhere to enter dedicated Search mode
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(searchBarFill)
+                    .clickable(onClick = onEnterSearchMode)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "Search channels",
+                    tint = NitroColors.TextPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "Search",
+                    color = NitroColors.TextSecondary,
+                    fontSize = 15.5.sp,
+                )
             }
         }
 
         when {
-            hasSearchQuery -> {
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    BrowseSearchResultsBody(
-                        state = state,
-                        bottomContentPadding = bottomContentPadding,
-                        onOpenChannel = onOpenChannel,
-                        onOpenChannelProfile = onOpenChannelProfile,
-                    )
+            isSearchActive -> {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .nestedScroll(keyboardDismissScrollConnection),
+                ) {
+                    when (state.searchMode) {
+                        SearchMode.Idle -> {
+                            BrowseSearchIdleBody(
+                                recentSearches = state.recentSearches,
+                                bottomPadding = 16.dp,
+                                onSelectRecent = { query ->
+                                    dismissKeyboard()
+                                    onSubmitSearch(query)
+                                },
+                                onRemoveRecent = onRemoveRecentSearch,
+                                onClearRecent = onClearRecentSearches,
+                            )
+                        }
+
+                        SearchMode.Suggesting -> {
+                            BrowseSearchSuggestingBody(
+                                state = state,
+                                bottomPadding = 16.dp,
+                                onSubmitTextQuery = { textQuery ->
+                                    dismissKeyboard()
+                                    onSubmitSearch(textQuery)
+                                },
+                                onDirectJumpChannel = { login ->
+                                    dismissKeyboard()
+                                    onRecordRecentSearch(login)
+                                    onExitSearchMode()
+                                    onOpenChannelProfile(login)
+                                },
+                                onRetrySuggestions = {
+                                    onSearchQueryChange(state.searchQuery)
+                                },
+                                onOpenLiveChannel = { item ->
+                                    val login = item.login.orEmpty().ifBlank { item.title.lowercase() }
+                                    dismissKeyboard()
+                                    onRecordRecentSearch(login)
+                                    onExitSearchMode()
+                                    onOpenChannel(
+                                        login,
+                                        item.title,
+                                        item.id,
+                                        item.streamTitle.orEmpty(),
+                                        item.viewerCount ?: 0L,
+                                        item.imageUrl,
+                                        item.isPartner,
+                                    )
+                                },
+                                onOpenCategoryItem = { item ->
+                                    dismissKeyboard()
+                                    onRecordRecentSearch(item.title)
+                                    onExitSearchMode()
+                                    onOpenCategory(item.title)
+                                },
+                                onOpenOfflineChannel = { item ->
+                                    val login = item.login.orEmpty().ifBlank { item.title.lowercase() }
+                                    dismissKeyboard()
+                                    onRecordRecentSearch(login)
+                                    onExitSearchMode()
+                                    onOpenChannelProfile(login)
+                                },
+                            )
+                        }
+
+                        SearchMode.Submitted -> {
+                            BrowseSearchResultsBody(
+                                state = state,
+                                bottomPadding = 16.dp,
+                                onRetry = { onSubmitSearch(state.searchQuery) },
+                                onDirectJumpChannel = { login ->
+                                    dismissKeyboard()
+                                    onRecordRecentSearch(login)
+                                    onExitSearchMode()
+                                    onOpenChannelProfile(login)
+                                },
+                                onOpenChannel = { login, displayName, broadcasterId, title, viewerCount, avatarUrl, isPartner ->
+                                    dismissKeyboard()
+                                    onOpenChannel(
+                                        login,
+                                        displayName,
+                                        broadcasterId,
+                                        title,
+                                        viewerCount,
+                                        avatarUrl,
+                                        isPartner,
+                                    )
+                                },
+                                onOpenChannelProfile = { login ->
+                                    dismissKeyboard()
+                                    onOpenChannelProfile(login)
+                                },
+                            )
+                        }
+                    }
                 }
             }
 
@@ -827,13 +1064,600 @@ private fun BrowseEmptyState(
     }
 }
 
+/**
+ * Official Twitch substring highlighting: matched query substring renders Normal weight,
+ * while unmatched surrounding/trailing characters render Bold weight for instant scanability.
+ */
+internal fun buildHighlightedSuggestionText(
+    text: String,
+    query: String,
+): AnnotatedString {
+    val cleanQuery = query.trim()
+    if (cleanQuery.isEmpty()) {
+        return buildAnnotatedString {
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(text) }
+        }
+    }
+    val matchIdx = text.indexOf(cleanQuery, ignoreCase = true)
+    if (matchIdx < 0) {
+        return buildAnnotatedString {
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(text) }
+        }
+    }
+    val matchEnd = (matchIdx + cleanQuery.length).coerceAtMost(text.length)
+    return buildAnnotatedString {
+        if (matchIdx > 0) {
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                append(text.substring(0, matchIdx))
+            }
+        }
+        withStyle(SpanStyle(fontWeight = FontWeight.Normal)) {
+            append(text.substring(matchIdx, matchEnd))
+        }
+        if (matchEnd < text.length) {
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                append(text.substring(matchEnd))
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowseSearchIdleBody(
+    recentSearches: List<String>,
+    bottomPadding: Dp,
+    onSelectRecent: (String) -> Unit,
+    onRemoveRecent: (String) -> Unit,
+    onClearRecent: () -> Unit,
+) {
+    if (recentSearches.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 32.dp, vertical = 56.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = NitroColors.TextMuted,
+                modifier = Modifier.size(30.dp),
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Search channels and categories",
+                color = NitroColors.TextSecondary,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding),
+    ) {
+        item(key = "recent_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Recent",
+                    color = NitroColors.TextSecondary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 40.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onClearRecent)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Clear",
+                        color = NitroColors.TwitchPurpleActive,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
+        items(
+            items = recentSearches,
+            key = { "recent_${it.lowercase()}" },
+        ) { query ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable { onSelectRecent(query) }
+                    .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.History,
+                    contentDescription = null,
+                    tint = NitroColors.TextSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(14.dp))
+                Text(
+                    text = query,
+                    color = NitroColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = { onRemoveRecent(query) },
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Remove recent search",
+                        tint = NitroColors.TextSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowseSearchSuggestingBody(
+    state: HomeUiState,
+    bottomPadding: Dp,
+    onSubmitTextQuery: (String) -> Unit,
+    onDirectJumpChannel: (String) -> Unit,
+    onRetrySuggestions: () -> Unit,
+    onOpenLiveChannel: (SearchSuggestionItemUi) -> Unit,
+    onOpenCategoryItem: (SearchSuggestionItemUi) -> Unit,
+    onOpenOfflineChannel: (SearchSuggestionItemUi) -> Unit,
+) {
+    val trimmedQuery = state.searchQuery.trim()
+    val directJumpLogin = remember(state.searchQuery) { normalizeDirectJumpLogin(state.searchQuery) }
+    val textRows = remember(trimmedQuery, state.searchTextSuggestions) {
+        buildList {
+            if (trimmedQuery.isNotEmpty()) {
+                add(trimmedQuery)
+            }
+            val seen = mutableSetOf(trimmedQuery.lowercase())
+            for (suggestion in state.searchTextSuggestions) {
+                val clean = suggestion.trim()
+                if (clean.isNotEmpty() && seen.add(clean.lowercase())) {
+                    add(clean)
+                    if (size >= 3) break
+                }
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding),
+    ) {
+        // 1. Text query suggestions (magnifying glass aligned with entity column)
+        items(
+            items = textRows,
+            key = { "text_${it.lowercase()}" },
+        ) { textSuggestion ->
+            val highlighted = remember(textSuggestion, trimmedQuery) {
+                buildHighlightedSuggestionText(textSuggestion, trimmedQuery)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clickable { onSubmitTextQuery(textSuggestion) }
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier.width(40.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = NitroColors.TextPrimary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = highlighted,
+                    color = NitroColors.TextPrimary,
+                    fontSize = 15.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        // 2. Direct jump row ("Go to <login>") — flush-left, preserved even on network error
+        if (directJumpLogin != null) {
+            item(key = "direct_jump_$directJumpLogin") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clickable { onDirectJumpChannel(directJumpLogin) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Go to $directJumpLogin",
+                        color = NitroColors.TextPrimary,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        // 3. Delayed shimmer rows (only when >150ms & no items shown yet)
+        if (state.showSuggestionsShimmer && state.searchSuggestionItems.isEmpty()) {
+            item(key = "suggestions_shimmer") {
+                SearchSuggestionShimmerList()
+            }
+        }
+
+        // 4. Inline friendly network error (never hides Go to <login>)
+        if (state.suggestionError != null && state.searchSuggestionItems.isEmpty()) {
+            item(key = "suggestions_error") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = state.suggestionError,
+                        color = NitroColors.TextSecondary,
+                        fontSize = 13.5.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onRetrySuggestions)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Retry",
+                            color = NitroColors.TwitchPurpleActive,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. Mixed autocomplete items (zero dividers, ~56dp pitch)
+        itemsIndexed(
+            items = state.searchSuggestionItems,
+            key = { index, item ->
+                "item_${item.kind.name}_${item.id.ifBlank { item.login ?: item.title }}_$index"
+            },
+        ) { _, item ->
+            when (item.kind) {
+                SearchSuggestionKindUi.LiveChannel -> {
+                    LiveChannelSuggestionRow(
+                        item = item,
+                        query = trimmedQuery,
+                        onClick = { onOpenLiveChannel(item) },
+                    )
+                }
+
+                SearchSuggestionKindUi.Category -> {
+                    CategorySuggestionRow(
+                        item = item,
+                        query = trimmedQuery,
+                        onClick = { onOpenCategoryItem(item) },
+                    )
+                }
+
+                SearchSuggestionKindUi.OfflineChannel -> {
+                    OfflineChannelSuggestionRow(
+                        item = item,
+                        query = trimmedQuery,
+                        onClick = { onOpenOfflineChannel(item) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val SearchSuggestionSubtitleColor = Color(0xFFC4C4CE)
+
+@Composable
+private fun LiveChannelSuggestionRow(
+    item: SearchSuggestionItemUi,
+    query: String,
+    onClick: () -> Unit,
+) {
+    val highlightedTitle = remember(item.title, query) {
+        buildHighlightedSuggestionText(item.title, query)
+    }
+    val subtitleText = remember(item.subtitle, item.streamTitle) {
+        listOfNotNull(
+            item.subtitle?.takeIf { it.isNotBlank() },
+            item.streamTitle?.takeIf { it.isNotBlank() },
+        ).joinToString(" · ").ifBlank { "Live" }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .border(width = 1.5.dp, color = NitroColors.LiveRed, shape = CircleShape)
+                .padding(2.5.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            ChannelAvatar(
+                displayName = item.title,
+                avatarUrl = item.imageUrl,
+                size = 35.dp,
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = highlightedTitle,
+                    color = NitroColors.TextPrimary,
+                    fontSize = 15.sp,
+                    lineHeight = 19.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (item.isPartner) {
+                    VerifiedPartnerBadge(size = 14.dp)
+                }
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitleText,
+                color = SearchSuggestionSubtitleColor,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            LiveDot(size = 7.dp)
+            val viewers = item.viewerCount ?: 0L
+            if (viewers > 0L) {
+                Text(
+                    text = formatViewerCount(viewers),
+                    color = NitroColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategorySuggestionRow(
+    item: SearchSuggestionItemUi,
+    query: String,
+    onClick: () -> Unit,
+) {
+    val highlightedTitle = remember(item.title, query) {
+        buildHighlightedSuggestionText(item.title, query)
+    }
+    val subtitleText = remember(item.viewerCount) {
+        val viewers = item.viewerCount
+        if (viewers != null && viewers > 0L) {
+            "Category · ${formatViewerCount(viewers)} Viewers"
+        } else {
+            "Category"
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier.width(40.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(34.dp)
+                    .height(45.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(NitroColors.Surface),
+            ) {
+                if (item.imageUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = item.imageUrl,
+                        contentDescription = "${item.title} box art",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = highlightedTitle,
+                color = NitroColors.TextPrimary,
+                fontSize = 15.sp,
+                lineHeight = 19.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitleText,
+                color = SearchSuggestionSubtitleColor,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OfflineChannelSuggestionRow(
+    item: SearchSuggestionItemUi,
+    query: String,
+    onClick: () -> Unit,
+) {
+    val highlightedTitle = remember(item.title, query) {
+        buildHighlightedSuggestionText(item.title, query)
+    }
+    val subtitleText = remember(item.followerCount) {
+        val followers = item.followerCount
+        if (followers != null && followers > 0L) {
+            "Channel · ${formatViewerCount(followers)} Followers"
+        } else {
+            "Channel"
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChannelAvatar(
+            displayName = item.title,
+            avatarUrl = item.imageUrl,
+            size = 40.dp,
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = highlightedTitle,
+                    color = NitroColors.TextPrimary,
+                    fontSize = 15.sp,
+                    lineHeight = 19.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (item.isPartner) {
+                    VerifiedPartnerBadge(size = 14.dp)
+                }
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitleText,
+                color = SearchSuggestionSubtitleColor,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchSuggestionShimmerList() {
+    val shimmer = rememberNitroShimmerBrush()
+    Column(modifier = Modifier.fillMaxWidth()) {
+        repeat(4) { index ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(shimmer),
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (index % 2 == 0) 0.45f else 0.36f)
+                            .height(13.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(shimmer),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (index % 2 == 0) 0.68f else 0.54f)
+                            .height(11.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(shimmer),
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun BrowseSearchResultsBody(
     state: HomeUiState,
-    bottomContentPadding: Dp = 96.dp,
+    bottomPadding: Dp = 24.dp,
+    onRetry: () -> Unit = {},
+    onDirectJumpChannel: (String) -> Unit = {},
     onOpenChannel: (String, String, String, String, Long, String, Boolean) -> Unit,
     onOpenChannelProfile: (String) -> Unit = {},
 ) {
+    val directJumpLogin = remember(state.searchQuery) { normalizeDirectJumpLogin(state.searchQuery) }
     when {
         state.isSearching -> {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -846,45 +1670,50 @@ private fun BrowseSearchResultsBody(
         }
 
         state.searchError != null -> {
-            Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    text = state.searchError,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = NitroColors.TextSecondary,
-                )
-            }
-        }
-
-        state.searchQuery.trim().length < 2 -> {
-            Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    text = "Type at least 2 characters to search Twitch channels.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = NitroColors.TextSecondary,
-                )
-            }
+            BrowseEmptyState(
+                message = state.searchError,
+                onRetry = onRetry,
+            )
         }
 
         state.searchResults.isEmpty() -> {
-            Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text(
-                    text = "No matching channels.",
+                    text = "No matching channels for \"${state.searchQuery.trim()}\".",
                     style = MaterialTheme.typography.bodyMedium,
                     color = NitroColors.TextSecondary,
                 )
+                if (directJumpLogin != null) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Button(
+                        onClick = { onDirectJumpChannel(directJumpLogin) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NitroColors.SurfaceElevated,
+                            contentColor = NitroColors.TextPrimary,
+                        ),
+                        shape = RoundedCornerShape(20.dp),
+                    ) {
+                        Text("Go to $directJumpLogin")
+                    }
+                }
             }
         }
 
         else -> {
-            val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = maxOf(bottomContentPadding, 16.dp + imeBottom)),
+                contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding),
             ) {
-                items(
+                itemsIndexed(
                     items = state.searchResults,
-                    key = { it.login },
-                ) { item ->
+                    key = { index, item -> "res_${item.login.lowercase()}_$index" },
+                ) { _, item ->
                     val resolvedAvatar = item.avatarUrl.ifBlank { item.thumbnailUrl }
                     Row(
                         modifier = Modifier
@@ -908,20 +1737,31 @@ private fun BrowseSearchResultsBody(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        ChannelAvatar(
-                            displayName = item.displayName,
-                            avatarUrl = resolvedAvatar,
-                            size = 40.dp,
-                            modifier = Modifier.clickable { onOpenChannelProfile(item.login) },
-                        )
+                        Box(
+                            modifier = if (item.isLive) {
+                                Modifier
+                                    .size(40.dp)
+                                    .border(width = 1.5.dp, color = NitroColors.LiveRed, shape = CircleShape)
+                                    .padding(2.5.dp)
+                                    .clickable { onOpenChannelProfile(item.login) }
+                            } else {
+                                Modifier
+                                    .size(40.dp)
+                                    .clickable { onOpenChannelProfile(item.login) }
+                            },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            ChannelAvatar(
+                                displayName = item.displayName,
+                                avatarUrl = resolvedAvatar,
+                                size = if (item.isLive) 35.dp else 40.dp,
+                            )
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                if (item.isLive) {
-                                    LiveDot(size = 6.dp)
-                                }
                                 Text(
                                     text = formatChannelDisplayName(item.displayName, item.login),
                                     color = NitroColors.TextPrimary,
@@ -929,17 +1769,12 @@ private fun BrowseSearchResultsBody(
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .clickable { onOpenChannelProfile(item.login) },
                                 )
                                 if (item.isPartner) {
                                     VerifiedPartnerBadge(size = 14.dp)
-                                }
-                                if (item.isLive && item.viewerCount > 0L) {
-                                    Text(
-                                        text = "${formatViewerCount(item.viewerCount)} viewers",
-                                        color = NitroColors.TextSecondary,
-                                        fontSize = 12.sp,
-                                    )
                                 }
                             }
                             if (item.title.isNotBlank()) {
@@ -963,7 +1798,22 @@ private fun BrowseSearchResultsBody(
                                 )
                             }
                         }
-                        if (!item.isLive) {
+                        if (item.isLive) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                LiveDot(size = 7.dp)
+                                if (item.viewerCount > 0L) {
+                                    Text(
+                                        text = formatViewerCount(item.viewerCount),
+                                        color = NitroColors.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        } else {
                             Text(
                                 text = "Offline",
                                 color = NitroColors.TextMuted,

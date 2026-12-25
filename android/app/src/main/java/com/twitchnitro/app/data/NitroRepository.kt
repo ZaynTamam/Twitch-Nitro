@@ -33,6 +33,7 @@ import uniffi.twitch_ffi.FfiPkceAuthRequest
 import uniffi.twitch_ffi.FfiResolvedClip
 import uniffi.twitch_ffi.FfiResolvedStream
 import uniffi.twitch_ffi.FfiResolvedVod
+import uniffi.twitch_ffi.FfiSearchSuggestions
 import uniffi.twitch_ffi.NitroClient
 import uniffi.twitch_ffi.pingCore
 
@@ -43,6 +44,7 @@ class NitroRepository(context: Context) {
     private val tokenStore: SecureTokenStore by lazy { SecureTokenStore(appContext) }
     private val localFollowStore: LocalFollowStore by lazy { LocalFollowStore(appContext) }
     private val chatSettingsStore: ChatSettingsStore by lazy { ChatSettingsStore(appContext) }
+    private val searchHistoryStore: SearchHistoryStore by lazy { SearchHistoryStore(appContext) }
     private val client: NitroClient by lazy {
         val t0 = SystemClock.elapsedRealtime()
         try {
@@ -69,9 +71,13 @@ class NitroRepository(context: Context) {
     private val _appSettings = MutableStateFlow(AppSettings())
     val appSettings: StateFlow<AppSettings> = _appSettings.asStateFlow()
 
+    private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
+    val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
+
     private val initialAppSettingsDeferred = CompletableDeferred<AppSettings>()
     private val secondaryStoresStarted = AtomicBoolean(false)
     private val chatStoreStarted = AtomicBoolean(false)
+    private val searchHistoryLoaded = AtomicBoolean(false)
     private val prewarmStarted = AtomicBoolean(false)
 
     @Volatile
@@ -138,6 +144,35 @@ class NitroRepository(context: Context) {
                 _chatSettings.value = settings
             }
         }
+    }
+
+    /** Lazily loads recent Search queries on Dispatchers.IO only when Search mode is opened. */
+    fun ensureSearchHistoryLoaded() {
+        if (!searchHistoryLoaded.compareAndSet(false, true)) return
+        scope.launch {
+            val loaded = suspendRunCatching { searchHistoryStore.loadInitial() }.getOrDefault(emptyList())
+            _recentSearches.value = loaded
+        }
+    }
+
+    suspend fun addRecentSearch(query: String) = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext
+        val updated = searchHistoryStore.addQuery(trimmed)
+        searchHistoryLoaded.set(true)
+        _recentSearches.value = updated
+    }
+
+    suspend fun removeRecentSearch(query: String) = withContext(Dispatchers.IO) {
+        val updated = searchHistoryStore.removeQuery(query)
+        searchHistoryLoaded.set(true)
+        _recentSearches.value = updated
+    }
+
+    suspend fun clearRecentSearches() = withContext(Dispatchers.IO) {
+        searchHistoryStore.clearAll()
+        searchHistoryLoaded.set(true)
+        _recentSearches.value = emptyList()
     }
 
     fun pingBridge(): CoreHealth = pingCore("android-compose")
@@ -427,6 +462,23 @@ class NitroRepository(context: Context) {
         withContext(Dispatchers.IO) {
             retryOnTransientNetwork(isOnline = ::isOnline) {
                 client.fetchChannelSchedule(login.trim().lowercase(), limit)
+            }
+        }
+
+    suspend fun fetchSearchSuggestions(
+        query: String,
+        limit: UInt = 12u,
+    ): FfiSearchSuggestions =
+        withContext(Dispatchers.IO) {
+            val trimmed = query.trim()
+            if (trimmed.isEmpty()) {
+                return@withContext FfiSearchSuggestions(
+                    textSuggestions = emptyList(),
+                    items = emptyList(),
+                )
+            }
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.fetchSearchSuggestions(trimmed, limit)
             }
         }
 
