@@ -210,6 +210,7 @@ fun PersistentPlayerOverlay(
     isInPipMode: Boolean,
     onCollapse: () -> Unit,
     onExpand: () -> Unit,
+    onOpenChannelProfile: () -> Unit = {},
     onCloseStream: () -> Unit,
     onRetryStream: () -> Unit,
     onReloadLiveEdge: () -> Boolean = { false },
@@ -738,6 +739,7 @@ fun PersistentPlayerOverlay(
                                 viewerCount = state.viewerCount,
                                 isFollowing = isFollowing,
                                 onToggleFollow = onToggleFollow,
+                                onOpenChannelProfile = onOpenChannelProfile,
                             )
                         }
 
@@ -1722,6 +1724,7 @@ private fun StreamMetaStrip(
     viewerCount: Long,
     isFollowing: Boolean,
     onToggleFollow: (() -> Unit)?,
+    onOpenChannelProfile: () -> Unit = {},
 ) {
     Row(
         modifier = Modifier
@@ -1730,56 +1733,63 @@ private fun StreamMetaStrip(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ChannelAvatar(
-            displayName = displayName,
-            avatarUrl = avatarUrl,
-            size = 40.dp,
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Text(
-                    text = formatChannelDisplayName(displayName, channelLogin),
-                    color = NitroColors.TextPrimary,
-                    fontSize = 15.5.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (isPartner) {
-                    VerifiedPartnerBadge(size = 15.dp)
-                }
-                if (viewerCount > 0L) {
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        LiveDot(size = 6.dp)
-                        Text(
-                            text = formatViewerCount(viewerCount),
-                            color = NitroColors.TextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onOpenChannelProfile),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChannelAvatar(
+                displayName = displayName,
+                avatarUrl = avatarUrl,
+                size = 40.dp,
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = formatChannelDisplayName(displayName, channelLogin),
+                        color = NitroColors.TextPrimary,
+                        fontSize = 15.5.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isPartner) {
+                        VerifiedPartnerBadge(size = 15.dp)
+                    }
+                    if (viewerCount > 0L) {
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            LiveDot(size = 6.dp)
+                            Text(
+                                text = formatViewerCount(viewerCount),
+                                color = NitroColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
                     }
                 }
-            }
-            if (title.isNotBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = title,
-                    color = NitroColors.TextSecondary,
-                    fontSize = 13.5.sp,
-                    lineHeight = 18.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (title.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = title,
+                        color = NitroColors.TextSecondary,
+                        fontSize = 13.5.sp,
+                        lineHeight = 18.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         if (onToggleFollow != null) {

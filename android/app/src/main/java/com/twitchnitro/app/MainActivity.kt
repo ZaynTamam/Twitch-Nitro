@@ -90,6 +90,8 @@ import com.twitchnitro.app.ui.components.NitroBottomNavBar
 import com.twitchnitro.app.ui.components.OfflineStatusBanner
 import com.twitchnitro.app.ui.screens.BrowseScreen
 import com.twitchnitro.app.ui.screens.BrowseTab
+import com.twitchnitro.app.ui.screens.ChannelScreen
+import com.twitchnitro.app.ui.screens.ChannelViewModel
 import com.twitchnitro.app.ui.screens.FeedTab
 import com.twitchnitro.app.ui.screens.HomeScreen
 import com.twitchnitro.app.ui.screens.HomeViewModel
@@ -384,6 +386,7 @@ private fun TwitchNitroRoot(
     val scope = rememberCoroutineScope()
 
     var activePlayerSession by remember { mutableStateOf<NitroRoute.Player?>(null) }
+    var activeChannelProfileLogin by rememberSaveable { mutableStateOf<String?>(null) }
     val playerDragState = remember {
         AnchoredDraggableState(initialValue = PlayerSheetAnchor.Expanded)
     }
@@ -478,6 +481,7 @@ private fun TwitchNitroRoot(
     val isPlayerOverlayActive = activePlayerSession != null || playbackState.activeChannelLogin.isNotBlank()
     val isFeedVisible = isAppForeground &&
         !isPlayerExpandedOrDragging &&
+        activeChannelProfileLogin == null &&
         !homeState.loginFlow.isOpen &&
         (
             selectedNavTab == MainNavTab.Home ||
@@ -547,6 +551,7 @@ private fun TwitchNitroRoot(
 
     LaunchedEffect(
         selectedNavTab,
+        activeChannelProfileLogin,
         homeState.activeTab,
         homeState.activeBrowseTab,
         homeState.selectedBrowseCategory,
@@ -592,7 +597,11 @@ private fun TwitchNitroRoot(
         onConsumeAuthCallback()
     }
 
-    BackHandler(enabled = !isPlayerExpandedOrDragging && selectedNavTab != MainNavTab.Home) {
+    BackHandler(enabled = !isPlayerExpandedOrDragging && activeChannelProfileLogin != null) {
+        activeChannelProfileLogin = null
+    }
+
+    BackHandler(enabled = !isPlayerExpandedOrDragging && activeChannelProfileLogin == null && selectedNavTab != MainNavTab.Home) {
         selectedNavTab = MainNavTab.Home
     }
 
@@ -645,6 +654,17 @@ private fun TwitchNitroRoot(
         val login = pendingDeepLinkLogin ?: return@LaunchedEffect
         onConsumeDeepLink()
         latestOpenChannel(login, login, "", "", 0L, "", false)
+    }
+
+    val openChannelProfile: (String) -> Unit = remember(feedPreviewController, revealBottomChrome) {
+        { login ->
+            val cleaned = login.trim().lowercase()
+            if (cleaned.isNotEmpty()) {
+                feedPreviewController.stop()
+                revealBottomChrome()
+                activeChannelProfileLogin = cleaned
+            }
+        }
     }
 
     val overlayEffectiveProgress: () -> Float = {
@@ -712,6 +732,7 @@ private fun TwitchNitroRoot(
                     onOpenLogin = { selectedNavTab = MainNavTab.Profile },
                     onToggleFollow = homeVm::toggleLocalFollow,
                     onOpenChannel = openChannel,
+                    onOpenChannelProfile = openChannelProfile,
                 )
 
                 MainNavTab.Browse -> BrowseScreen(
@@ -736,6 +757,7 @@ private fun TwitchNitroRoot(
                     },
                     onToggleFollow = homeVm::toggleLocalFollow,
                     onOpenChannel = openChannel,
+                    onOpenChannelProfile = openChannelProfile,
                 )
 
                 MainNavTab.Profile -> ProfileScreen(
@@ -758,11 +780,60 @@ private fun TwitchNitroRoot(
             }
         }
 
+        val profileLogin = activeChannelProfileLogin
+        if (profileLogin != null) {
+            val profileStoreOwner = rememberChannelViewModelStoreOwner("channel-profile-$profileLogin")
+            val channelVm: ChannelViewModel = viewModel(
+                viewModelStoreOwner = profileStoreOwner,
+                key = "channel-profile-$profileLogin",
+                factory = remember(repo, profileLogin) {
+                    ChannelViewModel.Factory(repo = repo, channelLogin = profileLogin)
+                },
+            )
+            val channelState by channelVm.uiState.collectAsStateWithLifecycle()
+            var channelWasOnline by remember(profileLogin) { mutableStateOf(isOnline) }
+            LaunchedEffect(profileLogin, isOnline) {
+                if (shouldTriggerAutoReconnect(wasOnline = channelWasOnline, isNowOnline = isOnline)) {
+                    channelVm.onNetworkRestored()
+                }
+                channelWasOnline = isOnline
+            }
+            val isChannelFollowed = profileLogin in homeState.localFavoriteLogins
+            ChannelScreen(
+                state = channelState,
+                isFollowing = isChannelFollowed,
+                canToggleLocalFollow = homeState.credentials == null,
+                bottomContentPadding = feedBottomContentPadding,
+                onFeedScrollDelta = onFeedScrollDelta,
+                onBack = { activeChannelProfileLogin = null },
+                onSelectTab = channelVm::selectTab,
+                onRefresh = channelVm::refresh,
+                onRetryProfile = channelVm::retryProfile,
+                onRetryVideos = channelVm::retryVideos,
+                onRetryClips = channelVm::retryClips,
+                onRetrySchedule = channelVm::retrySchedule,
+                onToggleFollow = homeVm::toggleLocalFollow,
+                onOpenLiveStream = { live ->
+                    openChannel(
+                        live.login,
+                        live.displayName,
+                        live.broadcasterId,
+                        live.title,
+                        live.viewerCount,
+                        live.avatarUrl,
+                        live.isPartner,
+                    )
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
         if (!isLandscape && !isInPipMode) {
             NitroBottomNavBar(
                 selectedTab = selectedNavTab,
                 onSelectTab = { tab ->
                     revealBottomChrome()
+                    activeChannelProfileLogin = null
                     selectedNavTab = tab
                     if (tab == MainNavTab.Home) {
                         homeVm.ensureHomeFeedLoaded()
@@ -916,6 +987,20 @@ private fun TwitchNitroRoot(
                         } else {
                             playerDragState.animateTo(
                                 PlayerSheetAnchor.Expanded,
+                                NitroMotion.defaultSpatialSpec(false),
+                            )
+                        }
+                    }
+                },
+                onOpenChannelProfile = {
+                    openChannelProfile(channel.login)
+                    scope.launch {
+                        predictiveBackProgress.snapTo(0f)
+                        if (reduceMotion) {
+                            playerDragState.snapTo(PlayerSheetAnchor.Collapsed)
+                        } else {
+                            playerDragState.animateTo(
+                                PlayerSheetAnchor.Collapsed,
                                 NitroMotion.defaultSpatialSpec(false),
                             )
                         }

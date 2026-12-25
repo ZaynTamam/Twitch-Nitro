@@ -72,6 +72,65 @@ pub struct CategoryInfo {
     pub tags: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelPanel {
+    pub title: String,
+    pub description: String,
+    pub image_url: Option<String>,
+    pub link_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelProfile {
+    pub broadcaster_id: String,
+    pub login: String,
+    pub display_name: String,
+    pub avatar_url: String,
+    pub banner_url: Option<String>,
+    pub primary_color_hex: Option<String>,
+    pub description: String,
+    pub is_partner: bool,
+    pub follower_count: u64,
+    pub is_live: bool,
+    pub live_stream: Option<LiveChannel>,
+    pub panels: Vec<ChannelPanel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelVideo {
+    pub id: String,
+    pub title: String,
+    pub thumbnail_url: String,
+    pub length_seconds: u64,
+    pub view_count: u64,
+    pub created_at: String,
+    pub game_name: Option<String>,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelClip {
+    pub slug: String,
+    pub title: String,
+    pub thumbnail_url: String,
+    pub duration_seconds: u32,
+    pub view_count: u64,
+    pub created_at: String,
+    pub game_name: Option<String>,
+    pub curator_name: Option<String>,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelScheduleSegment {
+    pub id: String,
+    pub title: String,
+    pub start_time: String,
+    pub end_time: Option<String>,
+    pub category_name: Option<String>,
+    pub is_cancelled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StreamVariant {
     pub name: String,

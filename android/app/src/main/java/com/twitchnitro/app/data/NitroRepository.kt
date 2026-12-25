@@ -20,7 +20,11 @@ import kotlinx.coroutines.withContext
 import uniffi.twitch_ffi.CoreHealth
 import uniffi.twitch_ffi.FfiAuthSession
 import uniffi.twitch_ffi.FfiCategory
+import uniffi.twitch_ffi.FfiChannelClip
+import uniffi.twitch_ffi.FfiChannelProfile
+import uniffi.twitch_ffi.FfiChannelScheduleSegment
 import uniffi.twitch_ffi.FfiChannelSearchItem
+import uniffi.twitch_ffi.FfiChannelVideo
 import uniffi.twitch_ffi.FfiChatSession
 import uniffi.twitch_ffi.FfiException
 import uniffi.twitch_ffi.FfiLiveChannel
@@ -372,6 +376,43 @@ class NitroRepository(context: Context) {
             if (logins.isEmpty()) return@withContext emptyList()
             retryOnTransientNetwork(isOnline = ::isOnline) {
                 client.getLiveStreamsByLogins(logins)
+            }
+        }
+
+    suspend fun fetchChannelProfile(login: String): FfiChannelProfile =
+        withContext(Dispatchers.IO) {
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.fetchChannelProfile(login.trim().lowercase())
+            }
+        }
+
+    suspend fun fetchChannelVideos(
+        login: String,
+        limit: UInt = 20u,
+    ): List<FfiChannelVideo> =
+        withContext(Dispatchers.IO) {
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.fetchChannelVideos(login.trim().lowercase(), limit)
+            }
+        }
+
+    suspend fun fetchChannelClips(
+        login: String,
+        limit: UInt = 20u,
+    ): List<FfiChannelClip> =
+        withContext(Dispatchers.IO) {
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.fetchChannelClips(login.trim().lowercase(), limit)
+            }
+        }
+
+    suspend fun fetchChannelSchedule(
+        login: String,
+        limit: UInt = 15u,
+    ): List<FfiChannelScheduleSegment> =
+        withContext(Dispatchers.IO) {
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.fetchChannelSchedule(login.trim().lowercase(), limit)
             }
         }
 

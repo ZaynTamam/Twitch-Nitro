@@ -84,10 +84,10 @@ fun Modifier.nitroGlassSurface(
     reduceMotion: Boolean = false,
 ): Modifier {
     val fillColor = when {
-        isAmoled && reduceMotion -> Color(0xFA0F0F12)
-        isAmoled -> Color(0xF00F0F12) // ~94% alpha smoked glass over #000000
-        reduceMotion -> Color(0xF71A1A20)
-        else -> Color(0xE61A1A20) // ~90% alpha smoked glass over #0E0E10
+        isAmoled && reduceMotion -> Color(0xFC0F0F12)
+        isAmoled -> Color(0xF70F0F12) // ~97% alpha smoked glass over #000000
+        reduceMotion -> Color(0xFA1A1A20)
+        else -> Color(0xF51A1A20) // ~96% alpha smoked glass over #0E0E10 (prevents text bleed-through)
     }
     val borderTopAlpha = if (isAmoled) 0.18f else 0.16f
     val borderBottomAlpha = if (isAmoled) 0.05f else 0.04f

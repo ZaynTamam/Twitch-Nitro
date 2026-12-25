@@ -114,6 +114,7 @@ fun HomeScreen(
     onOpenLogin: () -> Unit,
     onToggleFollow: (login: String, displayName: String, avatarUrl: String, isPartner: Boolean) -> Unit,
     onOpenChannel: (login: String, displayName: String, broadcasterId: String, title: String, viewerCount: Long, avatarUrl: String, isPartner: Boolean) -> Unit,
+    onOpenChannelProfile: (login: String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val followingListState = rememberLazyListState()
@@ -229,15 +230,7 @@ fun HomeScreen(
                                 onToggleFollow(fav.login, fav.displayName, fav.avatarUrl, fav.isPartner)
                             },
                             onOpenFavorite = { fav ->
-                                onOpenChannel(
-                                    fav.login,
-                                    fav.displayName,
-                                    "",
-                                    "",
-                                    0L,
-                                    fav.avatarUrl,
-                                    fav.isPartner,
-                                )
+                                onOpenChannelProfile(fav.login)
                             },
                         )
                     }
@@ -295,6 +288,7 @@ fun HomeScreen(
                                             channel.isPartner,
                                         )
                                     },
+                                    onOpenChannelProfile = { onOpenChannelProfile(channel.login) },
                                 )
                                 if (index < filteredChannels.lastIndex) {
                                     TwitchStreamCardSeparator()
@@ -513,6 +507,7 @@ internal fun TwitchStreamCard(
     isFollowing: Boolean = false,
     onToggleFollow: (() -> Unit)? = null,
     onClick: () -> Unit,
+    onOpenChannelProfile: (() -> Unit)? = null,
 ) {
     val isPreviewTarget = previewController != null &&
         previewState.activeLogin.equals(channel.login, ignoreCase = true)
@@ -671,29 +666,42 @@ internal fun TwitchStreamCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ChannelAvatar(
-                    displayName = channel.displayName,
-                    avatarUrl = channel.avatarUrl,
-                    size = 32.dp,
-                )
-                Spacer(modifier = Modifier.width(10.dp))
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (onOpenChannelProfile != null) {
+                                Modifier.clickable(onClick = onOpenChannelProfile)
+                            } else {
+                                Modifier
+                            },
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = formatChannelDisplayName(channel.displayName, channel.login),
-                        color = NitroColors.TextPrimary,
-                        fontSize = 15.5.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                    ChannelAvatar(
+                        displayName = channel.displayName,
+                        avatarUrl = channel.avatarUrl,
+                        size = 32.dp,
                     )
-                    if (channel.isPartner) {
-                        VerifiedPartnerBadge(size = 15.dp)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = formatChannelDisplayName(channel.displayName, channel.login),
+                            color = NitroColors.TextPrimary,
+                            fontSize = 15.5.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (channel.isPartner) {
+                            VerifiedPartnerBadge(size = 15.dp)
+                        }
                     }
                 }
                 if (onToggleFollow != null) {
