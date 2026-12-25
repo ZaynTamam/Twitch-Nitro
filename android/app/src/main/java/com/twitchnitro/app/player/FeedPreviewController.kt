@@ -253,7 +253,7 @@ class FeedPreviewController(
         resolveJob = scope.launch {
             val cachedUrl = getCachedUrl(normalized)
             val streamUrl = cachedUrl ?: suspendRunCatching {
-                val resolved = repo.resolveStream(normalized)
+                val resolved = repo.resolveStream(normalized, allowNetworkRetry = false)
                 selectLowBandwidthPreviewUrl(resolved)
             }.getOrNull()
 
