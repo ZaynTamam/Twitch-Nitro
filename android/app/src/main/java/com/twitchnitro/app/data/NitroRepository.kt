@@ -25,10 +25,14 @@ import uniffi.twitch_ffi.pingCore
 class NitroRepository(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tokenStore = SecureTokenStore(context.applicationContext)
+    private val localFollowStore = LocalFollowStore(context.applicationContext)
     private val client: NitroClient by lazy { NitroClient() }
 
     private val _credentials = MutableStateFlow<StoredCredentials?>(null)
     val credentials: StateFlow<StoredCredentials?> = _credentials.asStateFlow()
+
+    private val _localFavorites = MutableStateFlow<List<SavedFavoriteChannel>>(emptyList())
+    val localFavorites: StateFlow<List<SavedFavoriteChannel>> = _localFavorites.asStateFlow()
 
     @Volatile
     private var pendingPkce: PendingPkceState? = null
@@ -37,6 +41,11 @@ class NitroRepository(context: Context) {
         scope.launch {
             tokenStore.credentialsFlow.collect { creds ->
                 _credentials.value = creds
+            }
+        }
+        scope.launch {
+            localFollowStore.favoritesFlow.collect { favorites ->
+                _localFavorites.value = favorites
             }
         }
     }
@@ -124,9 +133,20 @@ class NitroRepository(context: Context) {
         }
     }
 
-    suspend fun fetchPublicTopStreams(limit: UInt = 30u): List<FfiLiveChannel> =
+    suspend fun toggleLocalFavorite(channel: SavedFavoriteChannel): Boolean =
         withContext(Dispatchers.IO) {
-            client.getPublicTopStreams(limit)
+            val (updated, isNowFollowing) = toggleLocalFollowList(_localFavorites.value, channel)
+            _localFavorites.value = updated
+            localFollowStore.saveFavorites(updated)
+            isNowFollowing
+        }
+
+    suspend fun fetchPublicTopStreams(
+        limit: UInt = 30u,
+        language: String? = null,
+    ): List<FfiLiveChannel> =
+        withContext(Dispatchers.IO) {
+            client.getPublicTopStreams(limit, language)
         }
 
     suspend fun fetchTopCategories(limit: UInt = 30u): List<FfiCategory> =
@@ -137,9 +157,16 @@ class NitroRepository(context: Context) {
     suspend fun fetchLiveStreamsByCategory(
         categoryName: String,
         limit: UInt = 30u,
+        language: String? = null,
     ): List<FfiLiveChannel> =
         withContext(Dispatchers.IO) {
-            client.getLiveStreamsByCategory(categoryName, limit)
+            client.getLiveStreamsByCategory(categoryName, limit, language)
+        }
+
+    suspend fun fetchLiveStreamsByLogins(logins: List<String>): List<FfiLiveChannel> =
+        withContext(Dispatchers.IO) {
+            if (logins.isEmpty()) return@withContext emptyList()
+            client.getLiveStreamsByLogins(logins)
         }
 
     suspend fun searchChannels(query: String, liveOnly: Boolean = false): List<FfiChannelSearchItem> =

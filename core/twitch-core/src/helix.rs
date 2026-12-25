@@ -3,6 +3,41 @@ use crate::error::CoreError;
 use crate::models::{AuthUser, CategoryInfo, ChannelSearchItem, LiveChannel};
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashSet;
+
+const BATCH_USERS_CHUNK_SIZE: usize = 25;
+
+/// Formats channel display name according to Twitch parity rules:
+/// - If `display_name` only differs from `login` by ASCII casing (e.g. `Caedrel` vs `caedrel`),
+///   returns `display_name`.
+/// - If `display_name` uses distinct characters/scripts (e.g. Japanese/Korean/Cyrillic),
+///   returns `"<display_name> (<login>)"`.
+pub fn format_display_name(display_name: &str, login: &str) -> String {
+    let d = display_name.trim();
+    let l = login.trim();
+    if d.is_empty() {
+        return l.to_string();
+    }
+    if l.is_empty() || d.eq_ignore_ascii_case(l) {
+        return d.to_string();
+    }
+    format!("{d} ({l})")
+}
+
+/// Normalizes an optional ISO language code (e.g. `"id"`, `"en"`, `"ja"`) into
+/// Twitch GQL's uppercase `Language` enum value, returning `None` if empty or invalid.
+pub fn normalize_gql_language(language: Option<&str>) -> Option<String> {
+    let raw = language?.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("all") {
+        return None;
+    }
+    let upper = raw.to_ascii_uppercase();
+    if (2..=3).contains(&upper.len()) && upper.bytes().all(|b| b.is_ascii_uppercase()) {
+        Some(upper)
+    } else {
+        None
+    }
+}
 
 #[derive(Deserialize)]
 struct HelixList<T> {
@@ -139,6 +174,7 @@ pub async fn get_followed_live_streams(
             avatar_url: String::new(),
             started_at: s.started_at,
             is_mature: s.is_mature,
+            is_partner: false,
         })
         .collect())
 }
@@ -190,8 +226,10 @@ pub async fn search_channels_helix(
             game_name: c.game_name,
             title: c.title,
             is_live: c.is_live,
-            thumbnail_url: c.thumbnail_url,
+            thumbnail_url: c.thumbnail_url.clone(),
+            avatar_url: c.thumbnail_url,
             viewer_count: 0,
+            is_partner: false,
         })
         .collect())
 }
@@ -201,34 +239,68 @@ pub async fn search_channels_helix(
 pub async fn get_public_top_streams(
     http: &reqwest::Client,
     limit: u32,
+    language: Option<&str>,
 ) -> Result<Vec<LiveChannel>, CoreError> {
     let first = limit.clamp(1, 50);
-    let query = r#"
-        query TopLiveStreams($first: Int!) {
-            streams(first: $first) {
-                edges {
-                    node {
-                        title
-                        viewersCount
-                        createdAt
-                        previewImageURL(width: 640, height: 360)
-                        game { displayName }
-                        broadcaster {
-                            id
-                            login
-                            displayName
-                            profileImageURL(width: 150)
+    let normalized_lang = normalize_gql_language(language);
+    let payload = if let Some(lang) = normalized_lang {
+        let query = r#"
+            query TopLiveStreamsByLang($first: Int!, $opts: StreamOptions) {
+                streams(first: $first, options: $opts) {
+                    edges {
+                        node {
+                            title
+                            viewersCount
+                            createdAt
+                            previewImageURL(width: 640, height: 360)
+                            game { displayName }
+                            broadcaster {
+                                id
+                                login
+                                displayName
+                                profileImageURL(width: 150)
+                                roles { isPartner }
+                            }
                         }
                     }
                 }
             }
-        }
-    "#;
-
-    let payload = json!({
-        "query": query,
-        "variables": { "first": first }
-    });
+        "#;
+        json!({
+            "query": query,
+            "variables": {
+                "first": first,
+                "opts": { "broadcasterLanguages": [lang] }
+            }
+        })
+    } else {
+        let query = r#"
+            query TopLiveStreams($first: Int!) {
+                streams(first: $first) {
+                    edges {
+                        node {
+                            title
+                            viewersCount
+                            createdAt
+                            previewImageURL(width: 640, height: 360)
+                            game { displayName }
+                            broadcaster {
+                                id
+                                login
+                                displayName
+                                profileImageURL(width: 150)
+                                roles { isPartner }
+                            }
+                        }
+                    }
+                }
+            }
+        "#;
+        json!({
+            "query": query,
+            "variables": { "first": first }
+        })
+    };
 
     let resp = http
         .post(GQL_URL)
@@ -246,74 +318,7 @@ pub async fn get_public_top_streams(
         });
     }
 
-    let parsed: serde_json::Value = serde_json::from_str(&body)?;
-    let edges = parsed
-        .pointer("/data/streams/edges")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| CoreError::Decode("unexpected GQL streams payload".into()))?;
-
-    let mut channels = Vec::with_capacity(edges.len());
-    for edge in edges {
-        let Some(node) = edge.get("node") else {
-            continue;
-        };
-        let Some(broadcaster) = node.get("broadcaster") else {
-            continue;
-        };
-        let login = broadcaster
-            .get("login")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        if login.is_empty() {
-            continue;
-        }
-        channels.push(LiveChannel {
-            broadcaster_id: broadcaster
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            broadcaster_login: login.clone(),
-            broadcaster_name: broadcaster
-                .get("displayName")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&login)
-                .to_string(),
-            title: node
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            game_name: node
-                .pointer("/game/displayName")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Just Chatting")
-                .to_string(),
-            viewer_count: node
-                .get("viewersCount")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0),
-            thumbnail_url: node
-                .get("previewImageURL")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            avatar_url: broadcaster
-                .get("profileImageURL")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            started_at: node
-                .get("createdAt")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            is_mature: false,
-        });
-    }
-
-    Ok(channels)
+    parse_top_streams_payload(&body)
 }
 
 pub async fn search_public_channels(
@@ -334,6 +339,7 @@ pub async fn search_public_channels(
                         login
                         displayName
                         profileImageURL(width: 150)
+                        roles { isPartner }
                         stream {
                             title
                             viewersCount
@@ -388,12 +394,21 @@ pub async fn search_public_channels(
         }
         let stream = node.get("stream").filter(|s| !s.is_null());
         let is_live = stream.is_some();
+        let avatar_url = node
+            .get("profileImageURL")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
         let thumbnail = stream
             .and_then(|s| s.get("previewImageURL"))
             .and_then(|v| v.as_str())
-            .or_else(|| node.get("profileImageURL").and_then(|v| v.as_str()))
-            .unwrap_or_default()
-            .to_string();
+            .map(ToString::to_string)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| avatar_url.clone());
+        let is_partner = node
+            .pointer("/roles/isPartner")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         out.push(ChannelSearchItem {
             broadcaster_id: node
                 .get("id")
@@ -418,10 +433,12 @@ pub async fn search_public_channels(
                 .to_string(),
             is_live,
             thumbnail_url: thumbnail,
+            avatar_url,
             viewer_count: stream
                 .and_then(|s| s.get("viewersCount"))
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0),
+            is_partner,
         });
     }
 
@@ -603,6 +620,28 @@ struct GqlStreamGame {
 }
 
 #[derive(Deserialize)]
+struct GqlTopStreamsResponse {
+    #[serde(default)]
+    data: Option<GqlTopStreamsData>,
+}
+
+#[derive(Deserialize)]
+struct GqlTopStreamsData {
+    #[serde(default)]
+    streams: Option<GqlStreamsConnection>,
+}
+
+#[derive(Deserialize)]
+struct GqlBroadcasterRoles {
+    #[serde(
+        default,
+        rename = "isPartner",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    is_partner: bool,
+}
+
+#[derive(Deserialize)]
 struct GqlBroadcasterNode {
     #[serde(default, deserialize_with = "crate::deserialize_null_default")]
     id: String,
@@ -620,6 +659,163 @@ struct GqlBroadcasterNode {
         deserialize_with = "crate::deserialize_null_default"
     )]
     profile_image_url: String,
+    #[serde(default)]
+    roles: Option<GqlBroadcasterRoles>,
+}
+
+#[derive(Deserialize)]
+struct GqlBatchUserResponse {
+    #[serde(default)]
+    data: Option<GqlBatchUserData>,
+}
+
+#[derive(Deserialize)]
+struct GqlBatchUserData {
+    #[serde(default)]
+    user: Option<GqlBatchUserNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlBatchUserNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    login: String,
+    #[serde(
+        default,
+        rename = "displayName",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    display_name: String,
+    #[serde(
+        default,
+        rename = "profileImageURL",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    profile_image_url: String,
+    #[serde(default)]
+    roles: Option<GqlBroadcasterRoles>,
+    #[serde(default)]
+    stream: Option<GqlUserStreamNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlUserStreamNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    title: String,
+    #[serde(
+        default,
+        rename = "viewersCount",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    viewers_count: u64,
+    #[serde(
+        default,
+        rename = "createdAt",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    created_at: String,
+    #[serde(
+        default,
+        rename = "previewImageURL",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    preview_image_url: String,
+    #[serde(default)]
+    game: Option<GqlStreamGame>,
+}
+
+fn map_stream_edges(edges: Vec<GqlStreamEdge>, fallback_game: &str) -> Vec<LiveChannel> {
+    let mut channels = Vec::with_capacity(edges.len());
+    for edge in edges {
+        let Some(node) = edge.node else {
+            continue;
+        };
+        let Some(broadcaster) = node.broadcaster else {
+            continue;
+        };
+        if broadcaster.login.trim().is_empty() {
+            continue;
+        }
+        let display_name = if !broadcaster.display_name.trim().is_empty() {
+            broadcaster.display_name
+        } else {
+            broadcaster.login.clone()
+        };
+        let game_name = node
+            .game
+            .map(|g| g.display_name)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| fallback_game.to_string());
+        let is_partner = broadcaster.roles.map(|r| r.is_partner).unwrap_or(false);
+
+        channels.push(LiveChannel {
+            broadcaster_id: broadcaster.id,
+            broadcaster_login: broadcaster.login,
+            broadcaster_name: display_name,
+            title: node.title,
+            game_name,
+            viewer_count: node.viewers_count,
+            thumbnail_url: format_thumbnail_url(&node.preview_image_url, 640, 360),
+            avatar_url: broadcaster.profile_image_url,
+            started_at: node.created_at,
+            is_mature: false,
+            is_partner,
+        });
+    }
+    channels
+}
+
+fn parse_top_streams_payload(body: &str) -> Result<Vec<LiveChannel>, CoreError> {
+    let parsed: GqlTopStreamsResponse = serde_json::from_str(body)?;
+    let edges = parsed
+        .data
+        .and_then(|d| d.streams)
+        .map(|s| s.edges)
+        .ok_or_else(|| CoreError::Decode("unexpected GQL streams payload".into()))?;
+    Ok(map_stream_edges(edges, "Just Chatting"))
+}
+
+fn parse_batch_users_payload(body: &str) -> Result<Vec<LiveChannel>, CoreError> {
+    let items: Vec<Option<GqlBatchUserResponse>> = serde_json::from_str(body)?;
+    let mut channels = Vec::new();
+    for item in items.into_iter().flatten() {
+        let Some(user) = item.data.and_then(|d| d.user) else {
+            continue;
+        };
+        let Some(stream) = user.stream else {
+            continue;
+        };
+        if user.login.trim().is_empty() {
+            continue;
+        }
+        let display_name = if !user.display_name.trim().is_empty() {
+            user.display_name
+        } else {
+            user.login.clone()
+        };
+        let game_name = stream
+            .game
+            .map(|g| g.display_name)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_default();
+        let is_partner = user.roles.map(|r| r.is_partner).unwrap_or(false);
+
+        channels.push(LiveChannel {
+            broadcaster_id: user.id,
+            broadcaster_login: user.login,
+            broadcaster_name: display_name,
+            title: stream.title,
+            game_name,
+            viewer_count: stream.viewers_count,
+            thumbnail_url: format_thumbnail_url(&stream.preview_image_url, 640, 360),
+            avatar_url: user.profile_image_url,
+            started_at: stream.created_at,
+            is_mature: false,
+            is_partner,
+        });
+    }
+    Ok(channels)
 }
 
 fn parse_top_categories_payload(body: &str) -> Result<Vec<CategoryInfo>, CoreError> {
@@ -676,43 +872,7 @@ fn parse_category_streams_payload(
         fallback_category.to_string()
     };
     let edges = game.streams.map(|s| s.edges).unwrap_or_default();
-
-    let mut channels = Vec::with_capacity(edges.len());
-    for edge in edges {
-        let Some(node) = edge.node else {
-            continue;
-        };
-        let Some(broadcaster) = node.broadcaster else {
-            continue;
-        };
-        if broadcaster.login.trim().is_empty() {
-            continue;
-        }
-        let display_name = if !broadcaster.display_name.trim().is_empty() {
-            broadcaster.display_name
-        } else {
-            broadcaster.login.clone()
-        };
-        let game_name = node
-            .game
-            .map(|g| g.display_name)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| category_display.clone());
-
-        channels.push(LiveChannel {
-            broadcaster_id: broadcaster.id,
-            broadcaster_login: broadcaster.login,
-            broadcaster_name: display_name,
-            title: node.title,
-            game_name,
-            viewer_count: node.viewers_count,
-            thumbnail_url: format_thumbnail_url(&node.preview_image_url, 640, 360),
-            avatar_url: broadcaster.profile_image_url,
-            started_at: node.created_at,
-            is_mature: false,
-        });
-    }
-    Ok(channels)
+    Ok(map_stream_edges(edges, &category_display))
 }
 
 /// Fetches top live categories from public unauthenticated Twitch GQL (never sends user OAuth token).
@@ -759,49 +919,90 @@ pub async fn get_public_top_categories(
     parse_top_categories_payload(&body)
 }
 
-/// Fetches live streams for a specific category from public unauthenticated Twitch GQL.
+/// Fetches live streams for a specific category from public unauthenticated Twitch GQL,
+/// optionally filtered by ISO language code (e.g. `"id"`, `"en"`, `"ja"`).
 pub async fn get_public_live_streams_by_category(
     http: &reqwest::Client,
     category_name: &str,
     limit: u32,
+    language: Option<&str>,
 ) -> Result<Vec<LiveChannel>, CoreError> {
     let trimmed = category_name.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
     let first = limit.clamp(1, 50);
-    let query = r#"
-        query CategoryStreams($name: String!, $first: Int!) {
-            game(name: $name) {
-                displayName
-                streams(first: $first) {
-                    edges {
-                        node {
-                            title
-                            viewersCount
-                            createdAt
-                            previewImageURL(width: 640, height: 360)
-                            game { displayName }
-                            broadcaster {
-                                id
-                                login
-                                displayName
-                                profileImageURL(width: 150)
+    let normalized_lang = normalize_gql_language(language);
+    let payload = if let Some(lang) = normalized_lang {
+        let query = r#"
+            query CategoryStreamsByLang($name: String!, $first: Int!, $opts: GameStreamOptions) {
+                game(name: $name) {
+                    displayName
+                    streams(first: $first, options: $opts) {
+                        edges {
+                            node {
+                                title
+                                viewersCount
+                                createdAt
+                                previewImageURL(width: 640, height: 360)
+                                game { displayName }
+                                broadcaster {
+                                    id
+                                    login
+                                    displayName
+                                    profileImageURL(width: 150)
+                                    roles { isPartner }
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-    "#;
+        "#;
+        json!({
+            "query": query,
+            "variables": {
+                "name": trimmed,
+                "first": first,
+                "opts": { "broadcasterLanguages": [lang] }
+            }
+        })
+    } else {
+        let query = r#"
+            query CategoryStreams($name: String!, $first: Int!) {
+                game(name: $name) {
+                    displayName
+                    streams(first: $first) {
+                        edges {
+                            node {
+                                title
+                                viewersCount
+                                createdAt
+                                previewImageURL(width: 640, height: 360)
+                                game { displayName }
+                                broadcaster {
+                                    id
+                                    login
+                                    displayName
+                                    profileImageURL(width: 150)
+                                    roles { isPartner }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        "#;
+        json!({
+            "query": query,
+            "variables": { "name": trimmed, "first": first }
+        })
+    };
 
     let resp = http
         .post(GQL_URL)
         .header("Client-Id", TWITCH_WEB_CLIENT_ID)
-        .json(&json!({
-            "query": query,
-            "variables": { "name": trimmed, "first": first }
-        }))
+        .json(&payload)
         .send()
         .await?;
 
@@ -815,6 +1016,90 @@ pub async fn get_public_live_streams_by_category(
     }
 
     parse_category_streams_payload(&body, trimmed)
+}
+
+/// Resolves which channels from `logins` are currently live using Twitch's public unauthenticated
+/// GQL JSON-array batch endpoint (1 HTTP POST per chunk of up to 25 logins).
+/// Returns an empty list without making any network request when `logins` is empty.
+pub async fn get_public_live_streams_by_logins(
+    http: &reqwest::Client,
+    logins: &[String],
+) -> Result<Vec<LiveChannel>, CoreError> {
+    let mut seen = HashSet::new();
+    let cleaned: Vec<String> = logins
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+        .collect();
+
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let op_query = r#"
+        query BatchUserLive($login: String!) {
+            user(login: $login) {
+                id
+                login
+                displayName
+                profileImageURL(width: 150)
+                roles { isPartner }
+                stream {
+                    title
+                    viewersCount
+                    createdAt
+                    previewImageURL(width: 640, height: 360)
+                    game { displayName }
+                }
+            }
+        }
+    "#;
+
+    let mut all_live = Vec::new();
+    let mut live_seen = HashSet::new();
+
+    for chunk in cleaned.chunks(BATCH_USERS_CHUNK_SIZE) {
+        let batch_ops: Vec<serde_json::Value> = chunk
+            .iter()
+            .map(|login| {
+                json!({
+                    "query": op_query,
+                    "variables": { "login": login }
+                })
+            })
+            .collect();
+
+        let resp = http
+            .post(GQL_URL)
+            .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+            .json(&batch_ops)
+            .send()
+            .await?;
+
+        let status = resp.status();
+        let body = resp.text().await?;
+        if !status.is_success() {
+            return Err(CoreError::HttpStatus {
+                status: status.as_u16(),
+                message: body,
+            });
+        }
+
+        let live_chunk = parse_batch_users_payload(&body)?;
+        for ch in live_chunk {
+            let key = ch.broadcaster_login.to_ascii_lowercase();
+            if live_seen.insert(key) {
+                all_live.push(ch);
+            }
+        }
+    }
+
+    all_live.sort_by(|a, b| {
+        b.viewer_count
+            .cmp(&a.viewer_count)
+            .then_with(|| a.broadcaster_login.cmp(&b.broadcaster_login))
+    });
+    Ok(all_live)
 }
 
 #[cfg(test)]
@@ -916,5 +1201,118 @@ mod tests {
         assert_eq!(streams[0].broadcaster_name, "tester");
         assert_eq!(streams[0].game_name, "Just Chatting");
         assert_eq!(streams[0].viewer_count, 0);
+        assert!(!streams[0].is_partner);
+    }
+
+    #[tokio::test]
+    async fn live_streams_by_logins_empty_input_returns_empty_without_network() {
+        let http = crate::http::build_http_client().expect("http client");
+        let empty: Vec<String> = Vec::new();
+        let res = get_public_live_streams_by_logins(&http, &empty)
+            .await
+            .expect("empty logins succeeds");
+        assert!(res.is_empty());
+
+        let blanks = vec!["   ".to_string(), "".to_string()];
+        let res2 = get_public_live_streams_by_logins(&http, &blanks)
+            .await
+            .expect("blank logins succeeds");
+        assert!(res2.is_empty());
+    }
+
+    #[test]
+    fn batch_users_gql_tolerates_explicit_json_nulls_and_offline_users() {
+        let payload = r#"[
+            null,
+            {
+                "data": {
+                    "user": {
+                        "id": "100",
+                        "login": "shinjifromjapanxd",
+                        "displayName": "しんじさん",
+                        "profileImageURL": "https://static-cdn.jtvnw.net/avatar.png",
+                        "roles": { "isPartner": true },
+                        "stream": {
+                            "title": "Live JP",
+                            "viewersCount": 4500,
+                            "createdAt": "2026-12-25T00:00:00Z",
+                            "previewImageURL": "https://static-cdn.jtvnw.net/prev-{width}x{height}.jpg",
+                            "game": { "displayName": "Just Chatting" }
+                        }
+                    }
+                }
+            },
+            {
+                "data": {
+                    "user": {
+                        "id": "200",
+                        "login": "offline_streamer",
+                        "displayName": "OfflineStreamer",
+                        "profileImageURL": null,
+                        "roles": { "isPartner": null },
+                        "stream": null
+                    }
+                }
+            },
+            {
+                "data": {
+                    "user": {
+                        "id": null,
+                        "login": "null_fields_live",
+                        "displayName": null,
+                        "profileImageURL": null,
+                        "roles": null,
+                        "stream": {
+                            "title": null,
+                            "viewersCount": null,
+                            "createdAt": null,
+                            "previewImageURL": null,
+                            "game": null
+                        }
+                    }
+                }
+            },
+            { "data": { "user": null } }
+        ]"#;
+        let channels = parse_batch_users_payload(payload).expect("valid batch payload");
+        assert_eq!(channels.len(), 2);
+        assert_eq!(channels[0].broadcaster_login, "shinjifromjapanxd");
+        assert_eq!(channels[0].broadcaster_name, "しんじさん");
+        assert!(channels[0].is_partner);
+        assert_eq!(
+            channels[0].thumbnail_url,
+            "https://static-cdn.jtvnw.net/prev-640x360.jpg"
+        );
+        assert_eq!(channels[1].broadcaster_login, "null_fields_live");
+        assert_eq!(channels[1].broadcaster_name, "null_fields_live");
+        assert!(!channels[1].is_partner);
+        assert_eq!(channels[1].viewer_count, 0);
+    }
+
+    #[test]
+    fn format_display_name_handles_case_vs_localized_scripts() {
+        assert_eq!(format_display_name("Caedrel", "caedrel"), "Caedrel");
+        assert_eq!(format_display_name("OREWASON", "orewason"), "OREWASON");
+        assert_eq!(
+            format_display_name("しんじさん", "shinjifromjapanxd"),
+            "しんじさん (shinjifromjapanxd)"
+        );
+        assert_eq!(
+            format_display_name("Братишкин", "bratishkinoff"),
+            "Братишкин (bratishkinoff)"
+        );
+        assert_eq!(format_display_name("", "fallback_login"), "fallback_login");
+        assert_eq!(format_display_name("OnlyName", ""), "OnlyName");
+    }
+
+    #[test]
+    fn normalize_gql_language_accepts_iso_codes_and_rejects_invalid() {
+        assert_eq!(normalize_gql_language(Some("id")), Some("ID".to_string()));
+        assert_eq!(normalize_gql_language(Some(" en ")), Some("EN".to_string()));
+        assert_eq!(normalize_gql_language(Some("JA")), Some("JA".to_string()));
+        assert_eq!(normalize_gql_language(Some("All")), None);
+        assert_eq!(normalize_gql_language(Some("")), None);
+        assert_eq!(normalize_gql_language(Some("123")), None);
+        assert_eq!(normalize_gql_language(None), None);
     }
 }

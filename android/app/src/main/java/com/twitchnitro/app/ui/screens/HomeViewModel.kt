@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.twitchnitro.app.data.NitroRepository
+import com.twitchnitro.app.data.SavedFavoriteChannel
 import com.twitchnitro.app.data.StoredCredentials
 import com.twitchnitro.app.data.suspendRunCatching
 import kotlinx.coroutines.Job
@@ -29,6 +30,13 @@ enum class BrowseTab {
     LiveChannels,
 }
 
+enum class BrowseLanguage(val code: String?, val label: String) {
+    All(null, "All"),
+    Indonesian("id", "Indonesian"),
+    English("en", "English"),
+    Japanese("ja", "Japanese"),
+}
+
 @Immutable
 data class CategoryUi(
     val id: String,
@@ -48,6 +56,7 @@ data class LiveChannelUi(
     val viewerCount: Long,
     val thumbnailUrl: String,
     val avatarUrl: String,
+    val isPartner: Boolean = false,
 )
 
 @Immutable
@@ -59,7 +68,9 @@ data class SearchResultUi(
     val title: String,
     val isLive: Boolean,
     val thumbnailUrl: String,
+    val avatarUrl: String = "",
     val viewerCount: Long,
+    val isPartner: Boolean = false,
 )
 
 @Immutable
@@ -77,11 +88,18 @@ data class HomeUiState(
     val activeTab: FeedTab = FeedTab.TopLive,
     val selectedHomeCategory: String? = null,
     val credentials: StoredCredentials? = null,
+    val localFavorites: List<SavedFavoriteChannel> = emptyList(),
+    val localFavoriteLogins: Set<String> = emptySet(),
     val channels: List<LiveChannelUi> = emptyList(),
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
     val activeBrowseTab: BrowseTab = BrowseTab.Categories,
+    val selectedBrowseLanguage: BrowseLanguage = BrowseLanguage.All,
+    val browseLiveChannels: List<LiveChannelUi> = emptyList(),
+    val isLoadingBrowseLive: Boolean = false,
+    val isRefreshingBrowseLive: Boolean = false,
+    val browseLiveError: String? = null,
     val categories: List<CategoryUi> = emptyList(),
     val isLoadingCategories: Boolean = false,
     val isRefreshingCategories: Boolean = false,
@@ -108,6 +126,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
     private var searchJob: Job? = null
     private var categoriesJob: Job? = null
     private var categoryStreamsJob: Job? = null
+    private var browseLiveJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -119,11 +138,35 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
             }
         }
         viewModelScope.launch {
+            repo.localFavorites.collect { favorites ->
+                val prevLogins = _uiState.value.localFavoriteLogins
+                val nextLogins = favorites.map { it.login.lowercase() }.toSet()
+                _uiState.update { state ->
+                    val prunedChannels = if (state.credentials == null && state.activeTab == FeedTab.Following) {
+                        state.channels.filter { it.login.lowercase() in nextLogins }
+                    } else {
+                        state.channels
+                    }
+                    state.copy(
+                        localFavorites = favorites,
+                        localFavoriteLogins = nextLogins,
+                        channels = prunedChannels,
+                    )
+                }
+                if (_uiState.value.credentials == null &&
+                    _uiState.value.activeTab == FeedTab.Following &&
+                    nextLogins != prevLogins &&
+                    nextLogins.any { it !in prevLogins }
+                ) {
+                    refreshFeed(isPullToRefresh = false)
+                }
+            }
+        }
+        viewModelScope.launch {
             repo.credentials.collect { creds ->
                 val wasSignedIn = _uiState.value.credentials != null
                 _uiState.update { state ->
                     val nextTab = when {
-                        creds == null && state.activeTab == FeedTab.Following -> FeedTab.TopLive
                         creds != null && !wasSignedIn -> FeedTab.Following
                         else -> state.activeTab
                     }
@@ -135,6 +178,28 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
             }
         }
         refreshFeed(isPullToRefresh = false)
+    }
+
+    fun toggleLocalFollow(
+        login: String,
+        displayName: String,
+        avatarUrl: String,
+        isPartner: Boolean,
+    ) {
+        val normalized = login.trim().lowercase()
+        if (normalized.isEmpty()) return
+        viewModelScope.launch {
+            suspendRunCatching {
+                repo.toggleLocalFavorite(
+                    SavedFavoriteChannel(
+                        login = normalized,
+                        displayName = displayName.trim().ifEmpty { normalized },
+                        avatarUrl = avatarUrl.trim(),
+                        isPartner = isPartner,
+                    ),
+                )
+            }
+        }
     }
 
     fun selectTab(tab: FeedTab) {
@@ -162,8 +227,71 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
         }
         if (tab == BrowseTab.Categories) {
             ensureCategoriesLoaded()
-        } else if (_uiState.value.activeTab != FeedTab.TopLive) {
-            selectTab(FeedTab.TopLive)
+        } else {
+            ensureBrowseLiveLoaded()
+        }
+    }
+
+    fun selectBrowseLanguage(language: BrowseLanguage) {
+        if (_uiState.value.selectedBrowseLanguage == language) return
+        _uiState.update { it.copy(selectedBrowseLanguage = language) }
+        if (_uiState.value.selectedBrowseCategory != null) {
+            _uiState.update { it.copy(categoryStreams = emptyList(), categoryStreamsError = null) }
+            refreshSelectedBrowseCategory(isPullToRefresh = false)
+        } else if (_uiState.value.activeBrowseTab == BrowseTab.LiveChannels) {
+            _uiState.update { it.copy(browseLiveChannels = emptyList(), browseLiveError = null) }
+            refreshBrowseLiveChannels(isPullToRefresh = false)
+        }
+    }
+
+    fun ensureBrowseLiveLoaded() {
+        val state = _uiState.value
+        if (state.browseLiveChannels.isNotEmpty() || state.isLoadingBrowseLive) return
+        refreshBrowseLiveChannels(isPullToRefresh = false)
+    }
+
+    fun refreshBrowseLiveChannels(isPullToRefresh: Boolean = true) {
+        browseLiveJob?.cancel()
+        val lang = _uiState.value.selectedBrowseLanguage
+        browseLiveJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingBrowseLive = !isPullToRefresh && it.browseLiveChannels.isEmpty(),
+                    isRefreshingBrowseLive = isPullToRefresh,
+                    browseLiveError = null,
+                )
+            }
+            try {
+                val result = suspendRunCatching {
+                    repo.fetchPublicTopStreams(30u, language = lang.code)
+                }
+                if (_uiState.value.selectedBrowseLanguage != lang) return@launch
+                result.fold(
+                    onSuccess = { list ->
+                        _uiState.update {
+                            it.copy(
+                                browseLiveChannels = list.map(::toUi),
+                                isLoadingBrowseLive = false,
+                                isRefreshingBrowseLive = false,
+                                browseLiveError = null,
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(
+                                isLoadingBrowseLive = false,
+                                isRefreshingBrowseLive = false,
+                                browseLiveError = err.message ?: "Unable to load live channels",
+                            )
+                        }
+                    },
+                )
+            } finally {
+                if (_uiState.value.selectedBrowseLanguage == lang) {
+                    _uiState.update { it.copy(isRefreshingBrowseLive = false) }
+                }
+            }
         }
     }
 
@@ -219,6 +347,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
             it.copy(
                 activeBrowseTab = BrowseTab.Categories,
                 selectedBrowseCategory = trimmed,
+                selectedBrowseLanguage = BrowseLanguage.All,
                 categoryStreams = emptyList(),
                 categoryStreamsError = null,
             )
@@ -228,6 +357,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
 
     fun refreshSelectedBrowseCategory(isPullToRefresh: Boolean = true) {
         val categoryName = _uiState.value.selectedBrowseCategory ?: return
+        val lang = _uiState.value.selectedBrowseLanguage
         categoryStreamsJob?.cancel()
         categoryStreamsJob = viewModelScope.launch {
             _uiState.update {
@@ -238,8 +368,14 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                 )
             }
             try {
-                val result = suspendRunCatching { repo.fetchLiveStreamsByCategory(categoryName, 30u) }
-                if (_uiState.value.selectedBrowseCategory != categoryName) return@launch
+                val result = suspendRunCatching {
+                    repo.fetchLiveStreamsByCategory(categoryName, 30u, language = lang.code)
+                }
+                if (_uiState.value.selectedBrowseCategory != categoryName ||
+                    _uiState.value.selectedBrowseLanguage != lang
+                ) {
+                    return@launch
+                }
                 result.fold(
                     onSuccess = { list ->
                         _uiState.update {
@@ -262,7 +398,9 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                     },
                 )
             } finally {
-                if (_uiState.value.selectedBrowseCategory == categoryName) {
+                if (_uiState.value.selectedBrowseCategory == categoryName &&
+                    _uiState.value.selectedBrowseLanguage == lang
+                ) {
                     _uiState.update { it.copy(isRefreshingCategoryStreams = false) }
                 }
             }
@@ -298,10 +436,15 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                 val result = suspendRunCatching {
                     when (tab) {
                         FeedTab.Following -> {
-                            if (repo.credentials.value == null) emptyList()
-                            else repo.fetchFollowedLive()
+                            if (repo.credentials.value != null) {
+                                repo.fetchFollowedLive()
+                            } else {
+                                val logins = repo.localFavorites.value.map { it.login }
+                                if (logins.isEmpty()) emptyList()
+                                else repo.fetchLiveStreamsByLogins(logins)
+                            }
                         }
-                        FeedTab.TopLive -> repo.fetchPublicTopStreams(30u)
+                        FeedTab.TopLive -> repo.fetchPublicTopStreams(30u, language = null)
                     }
                 }
                 if (_uiState.value.activeTab != tab) return@launch
@@ -563,6 +706,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
         viewerCount = c.viewerCount.toLong(),
         thumbnailUrl = c.thumbnailUrl,
         avatarUrl = c.avatarUrl,
+        isPartner = c.isPartner,
     )
 
     private fun toSearchUi(c: FfiChannelSearchItem): SearchResultUi = SearchResultUi(
@@ -573,7 +717,9 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
         title = c.title,
         isLive = c.isLive,
         thumbnailUrl = c.thumbnailUrl,
+        avatarUrl = c.avatarUrl,
         viewerCount = c.viewerCount.toLong(),
+        isPartner = c.isPartner,
     )
 
     private fun toCategoryUi(c: FfiCategory): CategoryUi = CategoryUi(

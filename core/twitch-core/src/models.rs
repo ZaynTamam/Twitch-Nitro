@@ -46,6 +46,7 @@ pub struct LiveChannel {
     pub avatar_url: String,
     pub started_at: String,
     pub is_mature: bool,
+    pub is_partner: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -57,7 +58,9 @@ pub struct ChannelSearchItem {
     pub title: String,
     pub is_live: bool,
     pub thumbnail_url: String,
+    pub avatar_url: String,
     pub viewer_count: u64,
+    pub is_partner: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

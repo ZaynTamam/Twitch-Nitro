@@ -2,10 +2,15 @@ package com.twitchnitro.app
 
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.PendingPkceState
+import com.twitchnitro.app.data.SavedFavoriteChannel
+import com.twitchnitro.app.data.decodeLocalFollows
 import com.twitchnitro.app.data.decodePendingPkce
+import com.twitchnitro.app.data.encodeLocalFollows
 import com.twitchnitro.app.data.encodePendingPkce
+import com.twitchnitro.app.data.toggleLocalFollowList
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.QualityOption
+import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
 import com.twitchnitro.app.ui.screens.ChatMergeOp
 import com.twitchnitro.app.ui.screens.ChatMessageUi
@@ -185,5 +190,41 @@ class ViewerCountFormatTest {
             "",
             NitroRepository.resolveEffectiveClientId("", ""),
         )
+    }
+
+    @Test
+    fun formatChannelDisplayNameHandlesCaseVsLocalizedScripts() {
+        assertEquals("Caedrel", formatChannelDisplayName("Caedrel", "caedrel"))
+        assertEquals("OREWASON", formatChannelDisplayName("OREWASON", "orewason"))
+        assertEquals(
+            "しんじさん (shinjifromjapanxd)",
+            formatChannelDisplayName("しんじさん", "shinjifromjapanxd"),
+        )
+        assertEquals("fallback_login", formatChannelDisplayName("", "fallback_login"))
+    }
+
+    @Test
+    fun localFollowsEncodeDecodeAndToggleDeduplicateByLowercaseLogin() {
+        val jp = SavedFavoriteChannel(
+            login = "ShinjiFromJapanXD",
+            displayName = "しんじさん",
+            avatarUrl = "https://example.invalid/a:1;2.png",
+            isPartner = true,
+        )
+        val (afterAdd, addedFlag) = toggleLocalFollowList(emptyList(), jp)
+        assertTrue(addedFlag)
+        assertEquals(1, afterAdd.size)
+        assertEquals("shinjifromjapanxd", afterAdd[0].login)
+
+        val encoded = encodeLocalFollows(afterAdd + jp.copy(login = "shinjifromjapanxd"))
+        val decoded = decodeLocalFollows(encoded)
+        assertEquals(1, decoded.size)
+        assertEquals("しんじさん", decoded[0].displayName)
+        assertEquals("https://example.invalid/a:1;2.png", decoded[0].avatarUrl)
+        assertTrue(decoded[0].isPartner)
+
+        val (afterRemove, removedFlag) = toggleLocalFollowList(decoded, jp)
+        assertFalse(removedFlag)
+        assertTrue(afterRemove.isEmpty())
     }
 }
