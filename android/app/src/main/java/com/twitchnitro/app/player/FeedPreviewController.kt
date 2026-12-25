@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -26,6 +27,7 @@ import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import com.twitchnitro.app.data.LivePreviewMode
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.suspendRunCatching
+import com.twitchnitro.app.perf.StartupProfiler
 import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.CoroutineScope
@@ -135,6 +137,7 @@ internal fun selectLowBandwidthPreviewUrl(resolved: FfiResolvedStream): String {
  * - Caps video resolution <= 640x360 with compact buffers and 25s idle auto-stop.
  * - Caches resolved HLS preview URLs in memory (60s TTL, max 10 entries).
  */
+@Stable
 @OptIn(UnstableApi::class)
 class FeedPreviewController(
     context: Context,
@@ -184,6 +187,7 @@ class FeedPreviewController(
 
     private fun ensurePlayer(): ExoPlayer {
         exoPlayer?.let { return it }
+        StartupProfiler.mark("FeedPreviewController.ensurePlayer() creating preview ExoPlayer")
         val created = ExoPlayer.Builder(appContext)
             .setLoadControl(
                 DefaultLoadControl.Builder()

@@ -1,6 +1,7 @@
 package com.twitchnitro.app.player
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.media3.common.Player
 import kotlinx.coroutines.flow.StateFlow
 
@@ -40,6 +41,7 @@ data class PlayerPlaybackState(
  * Abstraction over the underlying video playback engine.
  * Starts with Media3/ExoPlayer; Amazon IVS Player SDK can be plugged in without changing UI or Rust.
  */
+@Stable
 interface VideoPlayerEngine {
     val state: StateFlow<PlayerPlaybackState>
     val sleepTimerDeadlineMs: StateFlow<Long?>

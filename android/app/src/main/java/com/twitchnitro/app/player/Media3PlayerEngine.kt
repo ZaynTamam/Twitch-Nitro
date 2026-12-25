@@ -2,6 +2,7 @@ package com.twitchnitro.app.player
 
 import android.content.Context
 import androidx.annotation.OptIn
+import com.twitchnitro.app.perf.StartupProfiler
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -83,6 +84,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
 
     internal fun ensurePlayer(): ExoPlayer {
         exoPlayer?.let { return it }
+        StartupProfiler.mark("Media3PlayerEngine.ensurePlayer() creating ExoPlayer")
         val created = ExoPlayer.Builder(appContext)
             .setLoadControl(
                 DefaultLoadControl.Builder()

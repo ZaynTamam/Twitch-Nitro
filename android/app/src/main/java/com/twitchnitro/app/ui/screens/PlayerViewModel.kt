@@ -162,6 +162,7 @@ class PlayerViewModel(
                 _uiState.update { it.copy(sleepTimerPresetMinutes = preset) }
             }
         }
+        repo.ensureChatSettingsLoaded()
         viewModelScope.launch {
             repo.chatSettings.collect { settings ->
                 _uiState.update { it.copy(chatSettings = settings) }

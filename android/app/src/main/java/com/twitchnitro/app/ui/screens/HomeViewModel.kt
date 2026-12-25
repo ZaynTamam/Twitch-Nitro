@@ -189,15 +189,27 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                 when (initialSettings.startTab) {
                     StartTab.HOME_FOLLOWING -> {
                         _uiState.update { it.copy(activeTab = FeedTab.Following) }
+                        refreshFeed(isPullToRefresh = false)
                     }
                     StartTab.BROWSE -> {
+                        // Fire ONLY Browse Categories on cold start; defer Home feed until Home tab is visited.
+                        _uiState.update { it.copy(isLoading = false) }
                         ensureCategoriesLoaded()
                     }
-                    StartTab.HOME_LIVE -> Unit
+                    StartTab.HOME_LIVE -> {
+                        refreshFeed(isPullToRefresh = false)
+                    }
                 }
+            } else {
+                refreshFeed(isPullToRefresh = false)
             }
-            refreshFeed(isPullToRefresh = false)
         }
+    }
+
+    fun ensureHomeFeedLoaded() {
+        val state = _uiState.value
+        if (state.channels.isNotEmpty() || state.isLoading || feedJob?.isActive == true) return
+        refreshFeed(isPullToRefresh = false)
     }
 
     fun setAmoledBlack(enabled: Boolean) {

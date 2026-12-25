@@ -1,10 +1,14 @@
 package com.twitchnitro.app.data
 
 import android.content.Context
+import android.os.SystemClock
 import com.twitchnitro.app.BuildConfig
+import com.twitchnitro.app.perf.StartupProfiler
 import com.twitchnitro.app.player.isOnCellularNetwork
 import com.twitchnitro.app.player.isOnUnmeteredWifi
 import com.twitchnitro.app.ui.theme.NitroColors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,11 +32,23 @@ import uniffi.twitch_ffi.pingCore
 class NitroRepository(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val tokenStore = SecureTokenStore(appContext)
-    private val localFollowStore = LocalFollowStore(appContext)
-    private val chatSettingsStore = ChatSettingsStore(appContext)
     private val appSettingsStore = AppSettingsStore(appContext)
-    private val client: NitroClient by lazy { NitroClient() }
+    private val tokenStore: SecureTokenStore by lazy { SecureTokenStore(appContext) }
+    private val localFollowStore: LocalFollowStore by lazy { LocalFollowStore(appContext) }
+    private val chatSettingsStore: ChatSettingsStore by lazy { ChatSettingsStore(appContext) }
+    private val client: NitroClient by lazy {
+        val t0 = SystemClock.elapsedRealtime()
+        try {
+            System.loadLibrary("twitch_ffi")
+        } catch (_: UnsatisfiedLinkError) {
+            // Handled by UniFFI loader / JVM unit tests.
+        }
+        val t1 = SystemClock.elapsedRealtime()
+        val created = NitroClient()
+        val t2 = SystemClock.elapsedRealtime()
+        StartupProfiler.markRustClientReady(loadLibMs = t1 - t0, clientInitMs = t2 - t1)
+        created
+    }
 
     private val _credentials = MutableStateFlow<StoredCredentials?>(null)
     val credentials: StateFlow<StoredCredentials?> = _credentials.asStateFlow()
@@ -46,29 +62,73 @@ class NitroRepository(context: Context) {
     private val _appSettings = MutableStateFlow(AppSettings())
     val appSettings: StateFlow<AppSettings> = _appSettings.asStateFlow()
 
+    private val initialAppSettingsDeferred = CompletableDeferred<AppSettings>()
+    private val secondaryStoresStarted = AtomicBoolean(false)
+    private val chatStoreStarted = AtomicBoolean(false)
+    private val prewarmStarted = AtomicBoolean(false)
+
+    @Volatile
+    var isAppSettingsLoaded: Boolean = false
+        private set
+
     @Volatile
     private var pendingPkce: PendingPkceState? = null
 
     init {
+        // Prioritize AppSettingsStore first so SplashScreen theme + startTab resolve with zero contention.
         scope.launch {
-            tokenStore.credentialsFlow.collect { creds ->
-                _credentials.value = creds
+            val t0 = SystemClock.elapsedRealtime()
+            appSettingsStore.settingsFlow.collect { settings ->
+                _appSettings.value = settings
+                NitroColors.setAmoled(settings.amoledBlack)
+                if (!isAppSettingsLoaded) {
+                    isAppSettingsLoaded = true
+                    StartupProfiler.markDataStoreFirstRead("AppSettingsStore", SystemClock.elapsedRealtime() - t0)
+                    initialAppSettingsDeferred.complete(settings)
+                    startSecondaryStores()
+                }
             }
         }
+    }
+
+    /**
+     * Background startup pre-warm invoked from Application.onCreate on Dispatchers.IO.
+     * Overlaps AppSettingsStore read + native twitch_ffi/NitroClient initialization with Activity creation.
+     */
+    fun prewarmStartup() {
+        if (!prewarmStarted.compareAndSet(false, true)) return
         scope.launch {
+            // Touch lazy client on IO thread so loadLibrary + rustls/reqwest init overlaps Activity inflation.
+            runCatching { client }
+        }
+    }
+
+    private fun startSecondaryStores() {
+        if (!secondaryStoresStarted.compareAndSet(false, true)) return
+        scope.launch {
+            val t0 = SystemClock.elapsedRealtime()
             localFollowStore.favoritesFlow.collect { favorites ->
+                StartupProfiler.markDataStoreFirstRead("LocalFollowStore", SystemClock.elapsedRealtime() - t0)
                 _localFavorites.value = favorites
             }
         }
         scope.launch {
-            chatSettingsStore.settingsFlow.collect { settings ->
-                _chatSettings.value = settings
+            val t0 = SystemClock.elapsedRealtime()
+            tokenStore.credentialsFlow.collect { creds ->
+                StartupProfiler.markDataStoreFirstRead("SecureTokenStore", SystemClock.elapsedRealtime() - t0)
+                _credentials.value = creds
             }
         }
+    }
+
+    /** Lazily begins collecting ChatSettingsStore only when PlayerScreen is opened. */
+    fun ensureChatSettingsLoaded() {
+        if (!chatStoreStarted.compareAndSet(false, true)) return
         scope.launch {
-            appSettingsStore.settingsFlow.collect { settings ->
-                _appSettings.value = settings
-                NitroColors.setAmoled(settings.amoledBlack)
+            val t0 = SystemClock.elapsedRealtime()
+            chatSettingsStore.settingsFlow.collect { settings ->
+                StartupProfiler.markDataStoreFirstRead("ChatSettingsStore", SystemClock.elapsedRealtime() - t0)
+                _chatSettings.value = settings
             }
         }
     }
@@ -179,12 +239,7 @@ class NitroRepository(context: Context) {
         chatSettingsStore.setAnimateEmotes(animate)
     }
 
-    suspend fun loadInitialAppSettings(): AppSettings = withContext(Dispatchers.IO) {
-        val loaded = appSettingsStore.loadInitial()
-        _appSettings.value = loaded
-        NitroColors.setAmoled(loaded.amoledBlack)
-        loaded
-    }
+    suspend fun loadInitialAppSettings(): AppSettings = initialAppSettingsDeferred.await()
 
     suspend fun setAmoledBlack(enabled: Boolean) = withContext(Dispatchers.IO) {
         _appSettings.value = _appSettings.value.copy(amoledBlack = enabled)
@@ -221,12 +276,18 @@ class NitroRepository(context: Context) {
         language: String? = null,
     ): List<FfiLiveChannel> =
         withContext(Dispatchers.IO) {
-            client.getPublicTopStreams(limit, language)
+            val t0 = SystemClock.elapsedRealtime()
+            val list = client.getPublicTopStreams(limit, language)
+            StartupProfiler.markFirstGqlComplete("getPublicTopStreams", SystemClock.elapsedRealtime() - t0, list.size)
+            list
         }
 
     suspend fun fetchTopCategories(limit: UInt = 30u): List<FfiCategory> =
         withContext(Dispatchers.IO) {
-            client.getTopCategories(limit)
+            val t0 = SystemClock.elapsedRealtime()
+            val list = client.getTopCategories(limit)
+            StartupProfiler.markFirstGqlComplete("getTopCategories", SystemClock.elapsedRealtime() - t0, list.size)
+            list
         }
 
     suspend fun fetchLiveStreamsByCategory(
