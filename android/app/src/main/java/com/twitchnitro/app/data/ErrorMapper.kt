@@ -77,6 +77,7 @@ fun Throwable.toUserFriendlyMessage(): String {
             }
         }
         is FfiException.ChannelOffline -> "This channel is offline."
+        is FfiException.SubscriberOnly -> "This video is for subscribers only."
         else -> "Something went wrong. Please try again."
     }
 }

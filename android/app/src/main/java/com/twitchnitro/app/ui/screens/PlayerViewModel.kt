@@ -9,6 +9,7 @@ import com.twitchnitro.app.data.ChatSettings
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.suspendRunCatching
 import com.twitchnitro.app.data.toUserFriendlyMessage
+import com.twitchnitro.app.player.PlaybackContentKind
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.player.VideoPlayerEngine
@@ -35,6 +36,7 @@ import uniffi.twitch_ffi.FfiChatEvent
 import uniffi.twitch_ffi.FfiChatMessage
 import uniffi.twitch_ffi.FfiChatSegment
 import uniffi.twitch_ffi.FfiChatSession
+import uniffi.twitch_ffi.FfiException
 
 @Immutable
 sealed interface ChatSegmentUi {
@@ -73,13 +75,20 @@ data class ChatRoomStateUi(
 
 @Immutable
 data class PlayerScreenUiState(
+    val contentKind: PlaybackContentKind = PlaybackContentKind.Live,
+    val mediaId: String = "",
     val channelLogin: String = "",
     val displayName: String = "",
     val title: String = "",
     val viewerCount: Long = 0L,
     val startedAt: String = "",
+    val gameName: String = "",
+    val createdAt: String = "",
+    val curatorName: String = "",
+    val externalUrl: String = "",
     val isResolvingStream: Boolean = true,
     val resolveError: String? = null,
+    val isSubscriberOnlyError: Boolean = false,
     val qualities: List<QualityOption> = emptyList(),
     val playback: PlayerPlaybackState = PlayerPlaybackState(),
     val sleepTimerDeadlineMs: Long? = null,
@@ -103,18 +112,44 @@ class PlayerViewModel(
     title: String,
     viewerCount: Long,
     startedAt: String = "",
+    private val contentKind: PlaybackContentKind = PlaybackContentKind.Live,
+    private val mediaId: String = "",
+    private val durationSeconds: Long = 0L,
+    gameName: String = "",
+    createdAt: String = "",
+    curatorName: String = "",
+    externalUrl: String = "",
 ) : ViewModel() {
 
     private val initialPlayback = playerEngine.state.value
-    private val attachedOnInit = canAttachToEngine(initialPlayback, channelLogin)
+    private val attachedOnInit = canAttachToEngine(
+        playback = initialPlayback,
+        channelLogin = channelLogin,
+        contentKind = contentKind,
+        mediaId = mediaId,
+    )
+
+    private val resolvedExternalUrl = externalUrl.ifBlank {
+        when (contentKind) {
+            PlaybackContentKind.Live -> "https://www.twitch.tv/${channelLogin.trim().lowercase()}"
+            PlaybackContentKind.Vod -> "https://www.twitch.tv/videos/${mediaId.trim()}"
+            PlaybackContentKind.Clip -> "https://clips.twitch.tv/${mediaId.trim()}"
+        }
+    }
 
     private val _uiState = MutableStateFlow(
         PlayerScreenUiState(
+            contentKind = contentKind,
+            mediaId = mediaId,
             channelLogin = channelLogin,
             displayName = displayName.ifBlank { channelLogin },
             title = title,
             viewerCount = viewerCount,
             startedAt = startedAt.ifBlank { if (attachedOnInit) initialPlayback.activeStartedAt else "" },
+            gameName = gameName,
+            createdAt = createdAt,
+            curatorName = curatorName,
+            externalUrl = resolvedExternalUrl,
             isResolvingStream = !attachedOnInit,
             qualities = if (attachedOnInit) initialPlayback.availableQualities else emptyList(),
             playback = initialPlayback,
@@ -122,6 +157,11 @@ class PlayerViewModel(
             sleepTimerPresetMinutes = playerEngine.sleepTimerPresetMinutes.value,
             chatSettings = repo.chatSettings.value,
             canSendChat = repo.credentials.value != null,
+            chatState = if (contentKind == PlaybackContentKind.Live) {
+                FfiChatConnectionState.CONNECTING
+            } else {
+                FfiChatConnectionState.DISCONNECTED
+            },
         ),
     )
     val uiState: StateFlow<PlayerScreenUiState> = _uiState.asStateFlow()
@@ -131,6 +171,7 @@ class PlayerViewModel(
     private var chatSession: FfiChatSession? = null
     private var chatJob: Job? = null
     private var resolveJob: Job? = null
+    private var resolveSeq: Long = 0L
     private var isChatActive: Boolean = false
     private var lastAuthToken: String? = repo.credentials.value?.accessToken
 
@@ -138,10 +179,13 @@ class PlayerViewModel(
         viewModelScope.launch {
             playerEngine.state.collect { playback ->
                 _uiState.update { state ->
-                    val syncedQualities = if (
-                        playback.activeChannelLogin.equals(channelLogin, ignoreCase = true) &&
-                        playback.availableQualities.isNotEmpty()
-                    ) {
+                    val matchesSession = playback.contentKind == contentKind && when (contentKind) {
+                        PlaybackContentKind.Live ->
+                            playback.activeChannelLogin.equals(channelLogin, ignoreCase = true)
+                        PlaybackContentKind.Vod, PlaybackContentKind.Clip ->
+                            playback.activeMediaId == mediaId && mediaId.isNotBlank()
+                    }
+                    val syncedQualities = if (matchesSession && playback.availableQualities.isNotEmpty()) {
                         playback.availableQualities
                     } else {
                         state.qualities
@@ -184,14 +228,23 @@ class PlayerViewModel(
         if (!attachedOnInit) {
             resolveAndPlay()
         }
-        setChatActive(true)
+        if (contentKind == PlaybackContentKind.Live) {
+            setChatActive(true)
+        } else {
+            stopChatJob()
+        }
     }
 
     /**
-     * Connects IRC chat only while chat UI is foregrounded.
-     * Pauses & disconnects IRC cleanly during background audio or PiP to save battery/radio.
+     * Connects IRC chat only while live chat UI is foregrounded.
+     * Always remains disconnected for VOD/Clip playback, background audio, or PiP.
      */
     fun setChatActive(active: Boolean) {
+        if (contentKind != PlaybackContentKind.Live) {
+            isChatActive = false
+            stopChatJob()
+            return
+        }
         if (isChatActive == active) return
         isChatActive = active
         if (active) {
@@ -204,16 +257,18 @@ class PlayerViewModel(
     /**
      * Triggered strictly on `offline -> online` recovery.
      * Never interrupts a healthy playing stream; only retries if the player is in an error state,
-     * and reconnects IRC chat when Expanded if disconnected.
+     * and reconnects IRC chat when Expanded (Live mode only) if disconnected.
      */
     fun onNetworkRestored(isChatVisible: Boolean) {
         val state = _uiState.value
-        val hasPlaybackError = state.resolveError != null || state.playback.errorMessage != null
+        val hasPlaybackError = (state.resolveError != null && !state.isSubscriberOnlyError) ||
+            state.playback.errorMessage != null
         val isHealthyPlaying = state.playback.isPlaying && state.playback.errorMessage == null
         if (hasPlaybackError && !isHealthyPlaying && !state.isResolvingStream) {
             resolveAndPlay()
         }
-        if (isChatVisible &&
+        if (contentKind == PlaybackContentKind.Live &&
+            isChatVisible &&
             isChatActive &&
             state.chatState != FfiChatConnectionState.CONNECTED &&
             state.chatState != FfiChatConnectionState.CONNECTING
@@ -229,73 +284,215 @@ class PlayerViewModel(
 
     fun resolveAndPlay() {
         resolveJob?.cancel()
-        var currentJob: Job? = null
-        currentJob = viewModelScope.launch {
-            _uiState.update { it.copy(isResolvingStream = true, resolveError = null) }
-            suspendRunCatching { repo.resolveStream(channelLogin) }
-                .fold(
-                    onSuccess = { resolved ->
-                        if (!isActive || resolveJob !== currentJob) return@fold
-                        val options = buildList {
+        val seq = ++resolveSeq
+        resolveJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isResolvingStream = true,
+                    resolveError = null,
+                    isSubscriberOnlyError = false,
+                )
+            }
+            when (contentKind) {
+                PlaybackContentKind.Live -> resolveLive(seq)
+                PlaybackContentKind.Vod -> resolveVod(seq)
+                PlaybackContentKind.Clip -> resolveClip(seq)
+            }
+        }
+    }
+
+    private suspend fun resolveLive(seq: Long) {
+        suspendRunCatching { repo.resolveStream(channelLogin) }
+            .fold(
+                onSuccess = { resolved ->
+                    if (!viewModelScope.isActive || resolveSeq != seq) return@fold
+                    val options = buildList {
+                        add(
+                            QualityOption(
+                                id = PlayerPlaybackState.AUTO_QUALITY_ID,
+                                label = "Auto",
+                                url = resolved.masterPlaylistUrl,
+                            ),
+                        )
+                        resolved.variants.forEachIndexed { idx, variant ->
                             add(
                                 QualityOption(
-                                    id = PlayerPlaybackState.AUTO_QUALITY_ID,
-                                    label = "Auto",
-                                    url = resolved.masterPlaylistUrl,
+                                    id = "v-$idx-${variant.name}",
+                                    label = formatQualityLabel(variant.name, variant.isAudioOnly),
+                                    url = variant.url,
+                                    isAudioOnly = variant.isAudioOnly,
+                                    height = variant.height.toInt(),
                                 ),
                             )
-                            resolved.variants.forEachIndexed { idx, variant ->
-                                add(
-                                    QualityOption(
-                                        id = "v-$idx-${variant.name}",
-                                        label = formatQualityLabel(variant.name, variant.isAudioOnly),
-                                        url = variant.url,
-                                        isAudioOnly = variant.isAudioOnly,
-                                        height = variant.height.toInt(),
-                                    ),
-                                )
-                            }
                         }
-                        if (!isActive || resolveJob !== currentJob) return@fold
-                        val appSettings = repo.appSettings.value
-                        val preferredQuality = if (repo.isOnCellularNetwork()) {
-                            appSettings.defaultCellularQuality
-                        } else {
-                            appSettings.defaultWifiQuality
-                        }
-                        val initialQuality = selectDefaultQuality(options, preferredQuality)
-                            ?: options.firstOrNull()
-                        _uiState.update {
-                            it.copy(
-                                isResolvingStream = false,
-                                resolveError = null,
-                                qualities = options,
-                            )
-                        }
-                        playerEngine.loadStream(
-                            channelLogin = channelLogin,
-                            title = _uiState.value.title,
-                            masterPlaylistUrl = resolved.masterPlaylistUrl,
-                            initialQuality = initialQuality,
-                            availableQualities = options,
-                            displayName = _uiState.value.displayName,
-                            broadcasterId = broadcasterId,
-                            viewerCount = _uiState.value.viewerCount,
-                            startedAt = _uiState.value.startedAt,
+                    }
+                    if (!viewModelScope.isActive || resolveSeq != seq) return@fold
+                    val initialQuality = pickPreferredQuality(options)
+                    _uiState.update {
+                        it.copy(
+                            isResolvingStream = false,
+                            resolveError = null,
+                            isSubscriberOnlyError = false,
+                            qualities = options,
                         )
-                    },
-                    onFailure = { err ->
-                        if (!isActive || resolveJob !== currentJob) return@fold
+                    }
+                    playerEngine.loadStream(
+                        channelLogin = channelLogin,
+                        title = _uiState.value.title,
+                        masterPlaylistUrl = resolved.masterPlaylistUrl,
+                        initialQuality = initialQuality,
+                        availableQualities = options,
+                        displayName = _uiState.value.displayName,
+                        broadcasterId = broadcasterId,
+                        viewerCount = _uiState.value.viewerCount,
+                        startedAt = _uiState.value.startedAt,
+                    )
+                },
+                onFailure = { err ->
+                    if (!viewModelScope.isActive || resolveSeq != seq) return@fold
+                    _uiState.update {
+                        it.copy(
+                            isResolvingStream = false,
+                            resolveError = err.toUserFriendlyMessage(),
+                            isSubscriberOnlyError = false,
+                        )
+                    }
+                },
+            )
+    }
+
+    private suspend fun resolveVod(seq: Long) {
+        suspendRunCatching { repo.resolveVodStream(mediaId) }
+            .fold(
+                onSuccess = { resolved ->
+                    if (!viewModelScope.isActive || resolveSeq != seq) return@fold
+                    val options = buildList {
+                        add(
+                            QualityOption(
+                                id = PlayerPlaybackState.AUTO_QUALITY_ID,
+                                label = "Auto",
+                                url = resolved.masterPlaylistUrl,
+                            ),
+                        )
+                        resolved.variants.forEachIndexed { idx, variant ->
+                            add(
+                                QualityOption(
+                                    id = "vod-$idx-${variant.name}",
+                                    label = formatQualityLabel(variant.name, variant.isAudioOnly),
+                                    url = variant.url,
+                                    isAudioOnly = variant.isAudioOnly,
+                                    height = variant.height.toInt(),
+                                ),
+                            )
+                        }
+                    }
+                    if (!viewModelScope.isActive || resolveSeq != seq) return@fold
+                    val initialQuality = pickPreferredQuality(options)
+                    _uiState.update {
+                        it.copy(
+                            isResolvingStream = false,
+                            resolveError = null,
+                            isSubscriberOnlyError = false,
+                            qualities = options,
+                        )
+                    }
+                    playerEngine.loadVod(
+                        videoId = mediaId,
+                        channelLogin = channelLogin,
+                        title = _uiState.value.title,
+                        masterPlaylistUrl = resolved.masterPlaylistUrl,
+                        initialQuality = initialQuality,
+                        availableQualities = options,
+                        displayName = _uiState.value.displayName,
+                        broadcasterId = broadcasterId,
+                        durationHintMs = durationSeconds.coerceAtLeast(0L) * 1_000L,
+                    )
+                },
+                onFailure = { err ->
+                    if (!viewModelScope.isActive || resolveSeq != seq) return@fold
+                    _uiState.update {
+                        it.copy(
+                            isResolvingStream = false,
+                            resolveError = err.toUserFriendlyMessage(),
+                            isSubscriberOnlyError = err is FfiException.SubscriberOnly,
+                        )
+                    }
+                },
+            )
+    }
+
+    private suspend fun resolveClip(seq: Long) {
+        suspendRunCatching { repo.resolveClipStream(mediaId) }
+            .fold(
+                onSuccess = { resolved ->
+                    if (!viewModelScope.isActive || resolveSeq != seq) return@fold
+                    val options = resolved.qualities.mapIndexed { idx, q ->
+                        val height = q.quality.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
+                        val fps = q.frameRate.toInt()
+                        val label = when {
+                            height > 0 && fps >= 50 -> "${height}p$fps"
+                            height > 0 -> "${height}p"
+                            else -> q.quality.ifBlank { "Source" }
+                        }
+                        QualityOption(
+                            id = "clip-$idx-${q.quality}",
+                            label = label,
+                            url = q.url,
+                            isAudioOnly = false,
+                            height = height,
+                        )
+                    }
+                    val initialQuality = pickPreferredQuality(options) ?: options.firstOrNull()
+                    if (initialQuality == null) {
                         _uiState.update {
                             it.copy(
                                 isResolvingStream = false,
-                                resolveError = err.toUserFriendlyMessage(),
+                                resolveError = "Something went wrong. Please try again.",
                             )
                         }
-                    },
-                )
+                        return@fold
+                    }
+                    if (!viewModelScope.isActive || resolveSeq != seq) return@fold
+                    _uiState.update {
+                        it.copy(
+                            isResolvingStream = false,
+                            resolveError = null,
+                            isSubscriberOnlyError = false,
+                            qualities = options,
+                        )
+                    }
+                    playerEngine.loadClip(
+                        slug = mediaId,
+                        channelLogin = channelLogin,
+                        title = _uiState.value.title,
+                        initialQuality = initialQuality,
+                        availableQualities = options,
+                        displayName = _uiState.value.displayName,
+                        broadcasterId = broadcasterId,
+                        durationHintMs = durationSeconds.coerceAtLeast(0L) * 1_000L,
+                    )
+                },
+                onFailure = { err ->
+                    if (!viewModelScope.isActive || resolveSeq != seq) return@fold
+                    _uiState.update {
+                        it.copy(
+                            isResolvingStream = false,
+                            resolveError = err.toUserFriendlyMessage(),
+                            isSubscriberOnlyError = err is FfiException.SubscriberOnly,
+                        )
+                    }
+                },
+            )
+    }
+
+    private fun pickPreferredQuality(options: List<QualityOption>): QualityOption? {
+        val appSettings = repo.appSettings.value
+        val preferredQuality = if (repo.isOnCellularNetwork()) {
+            appSettings.defaultCellularQuality
+        } else {
+            appSettings.defaultWifiQuality
         }
-        resolveJob = currentJob
+        return selectDefaultQuality(options, preferredQuality) ?: options.firstOrNull()
     }
 
     private fun startChatJob() {
@@ -436,6 +633,16 @@ class PlayerViewModel(
 
     fun reloadLiveEdge(): Boolean = playerEngine.reloadLiveEdge()
 
+    fun seekTo(positionMs: Long) = playerEngine.seekTo(positionMs)
+
+    fun seekBy(deltaMs: Long) = playerEngine.seekBy(deltaMs)
+
+    fun setPlaybackSpeed(speed: Float) = playerEngine.setPlaybackSpeed(speed)
+
+    fun replay() = playerEngine.replay()
+
+    fun refreshPositionSnapshot() = playerEngine.refreshPositionSnapshot()
+
     fun togglePlayPause() = playerEngine.togglePlayPause()
 
     fun toggleMute() = playerEngine.toggleMute()
@@ -526,6 +733,13 @@ class PlayerViewModel(
         private val title: String,
         private val viewerCount: Long,
         private val startedAt: String = "",
+        private val contentKind: PlaybackContentKind = PlaybackContentKind.Live,
+        private val mediaId: String = "",
+        private val durationSeconds: Long = 0L,
+        private val gameName: String = "",
+        private val createdAt: String = "",
+        private val curatorName: String = "",
+        private val externalUrl: String = "",
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -538,6 +752,13 @@ class PlayerViewModel(
                 title = title,
                 viewerCount = viewerCount,
                 startedAt = startedAt,
+                contentKind = contentKind,
+                mediaId = mediaId,
+                durationSeconds = durationSeconds,
+                gameName = gameName,
+                createdAt = createdAt,
+                curatorName = curatorName,
+                externalUrl = externalUrl,
             ) as T
         }
     }
@@ -606,11 +827,21 @@ fun formatQualityLabel(rawName: String, isAudioOnly: Boolean): String {
 internal fun canAttachToEngine(
     playback: PlayerPlaybackState,
     channelLogin: String,
+    contentKind: PlaybackContentKind = PlaybackContentKind.Live,
+    mediaId: String = "",
 ): Boolean {
-    return playback.hasActiveMedia &&
-        playback.activeChannelLogin.equals(channelLogin, ignoreCase = true) &&
-        playback.availableQualities.isNotEmpty() &&
-        playback.errorMessage == null
+    if (!playback.hasActiveMedia ||
+        playback.contentKind != contentKind ||
+        playback.availableQualities.isEmpty() ||
+        playback.errorMessage != null
+    ) {
+        return false
+    }
+    return when (contentKind) {
+        PlaybackContentKind.Live -> playback.activeChannelLogin.equals(channelLogin, ignoreCase = true)
+        PlaybackContentKind.Vod, PlaybackContentKind.Clip ->
+            mediaId.isNotBlank() && playback.activeMediaId == mediaId
+    }
 }
 
 internal sealed interface ChatMergeOp {

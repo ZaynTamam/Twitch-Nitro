@@ -142,12 +142,52 @@ pub struct StreamVariant {
     pub is_audio_only: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum ClipPeriod {
+    LastDay,
+    LastWeek,
+    LastMonth,
+    AllTime,
+}
+
+impl ClipPeriod {
+    pub fn as_gql_enum(self) -> &'static str {
+        match self {
+            Self::LastDay => "LAST_DAY",
+            Self::LastWeek => "LAST_WEEK",
+            Self::LastMonth => "LAST_MONTH",
+            Self::AllTime => "ALL_TIME",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ResolvedStream {
     pub channel_login: String,
     pub master_playlist_url: String,
     pub variants: Vec<StreamVariant>,
     pub resolver_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ResolvedVod {
+    pub video_id: String,
+    pub master_playlist_url: String,
+    pub variants: Vec<StreamVariant>,
+    pub resolver_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClipQuality {
+    pub quality: String,
+    pub frame_rate: u32,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResolvedClip {
+    pub slug: String,
+    pub qualities: Vec<ClipQuality>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]

@@ -18,8 +18,8 @@ use crate::error::CoreError;
 use crate::irc::{ChatAuth, ChatSessionHandle};
 use crate::models::{
     AuthSession, AuthUser, CategoryInfo, ChannelClip, ChannelProfile, ChannelScheduleSegment,
-    ChannelSearchItem, ChannelVideo, DeviceCodeChallenge, LiveChannel, PkceAuthRequest,
-    ResolvedStream,
+    ChannelSearchItem, ChannelVideo, ClipPeriod, DeviceCodeChallenge, LiveChannel, PkceAuthRequest,
+    ResolvedClip, ResolvedStream, ResolvedVod,
 };
 use crate::resolver::{FallbackStreamResolver, StreamResolver};
 use crate::ring_buffer::DEFAULT_CHAT_CAPACITY;
@@ -215,6 +215,15 @@ impl TwitchCore {
         helix::get_channel_clips(&self.http, login, limit).await
     }
 
+    pub async fn fetch_channel_clips_by_period(
+        &self,
+        login: &str,
+        period: ClipPeriod,
+        limit: u32,
+    ) -> Result<Vec<ChannelClip>, CoreError> {
+        helix::get_channel_clips_by_period(&self.http, login, period, limit).await
+    }
+
     pub async fn fetch_channel_schedule(
         &self,
         login: &str,
@@ -251,6 +260,14 @@ impl TwitchCore {
         self.resolver
             .resolve_live_stream(channel_login, oauth_token)
             .await
+    }
+
+    pub async fn resolve_vod_stream(&self, video_id: &str) -> Result<ResolvedVod, CoreError> {
+        resolver::resolve_vod_stream(&self.http, video_id).await
+    }
+
+    pub async fn resolve_clip_stream(&self, slug: &str) -> Result<ResolvedClip, CoreError> {
+        resolver::resolve_clip_stream(&self.http, slug).await
     }
 
     pub fn join_chat(

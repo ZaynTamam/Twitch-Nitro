@@ -2,7 +2,7 @@ use crate::config::{TWITCH_GQL_URL as GQL_URL, TWITCH_HELIX_BASE as HELIX_BASE, 
 use crate::error::CoreError;
 use crate::models::{
     AuthUser, CategoryInfo, ChannelClip, ChannelPanel, ChannelProfile, ChannelScheduleSegment,
-    ChannelSearchItem, ChannelVideo, LiveChannel,
+    ChannelSearchItem, ChannelVideo, ClipPeriod, LiveChannel,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -1716,18 +1716,29 @@ pub async fn get_channel_clips(
     login: &str,
     limit: u32,
 ) -> Result<Vec<ChannelClip>, CoreError> {
+    get_channel_clips_by_period(http, login, ClipPeriod::LastMonth, limit).await
+}
+
+pub async fn get_channel_clips_by_period(
+    http: &reqwest::Client,
+    login: &str,
+    period: ClipPeriod,
+    limit: u32,
+) -> Result<Vec<ChannelClip>, CoreError> {
     let cleaned = login.trim().to_ascii_lowercase();
     if cleaned.is_empty() {
         return Ok(Vec::new());
     }
     let first = limit.clamp(1, 30);
+    let period_enum = period.as_gql_enum();
 
-    let gql = r#"
-        query ChannelClips($login: String!, $first: Int!) {
-            user(login: $login) {
-                clips(first: $first, criteria: { period: LAST_MONTH }) {
-                    edges {
-                        node {
+    let gql = format!(
+        r#"
+        query ChannelClips($login: String!, $first: Int!) {{
+            user(login: $login) {{
+                clips(first: $first, criteria: {{ period: {period_enum} }}) {{
+                    edges {{
+                        node {{
                             slug
                             title
                             thumbnailURL
@@ -1735,14 +1746,15 @@ pub async fn get_channel_clips(
                             viewCount
                             createdAt
                             url
-                            game { displayName }
-                            curator { displayName login }
-                        }
-                    }
-                }
-            }
-        }
-    "#;
+                            game {{ displayName }}
+                            curator {{ displayName login }}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+    "#
+    );
 
     let resp = http
         .post(GQL_URL)

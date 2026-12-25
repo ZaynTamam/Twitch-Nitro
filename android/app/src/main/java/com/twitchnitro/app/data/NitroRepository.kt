@@ -26,10 +26,13 @@ import uniffi.twitch_ffi.FfiChannelScheduleSegment
 import uniffi.twitch_ffi.FfiChannelSearchItem
 import uniffi.twitch_ffi.FfiChannelVideo
 import uniffi.twitch_ffi.FfiChatSession
+import uniffi.twitch_ffi.FfiClipPeriod
 import uniffi.twitch_ffi.FfiException
 import uniffi.twitch_ffi.FfiLiveChannel
 import uniffi.twitch_ffi.FfiPkceAuthRequest
+import uniffi.twitch_ffi.FfiResolvedClip
 import uniffi.twitch_ffi.FfiResolvedStream
+import uniffi.twitch_ffi.FfiResolvedVod
 import uniffi.twitch_ffi.NitroClient
 import uniffi.twitch_ffi.pingCore
 
@@ -406,6 +409,17 @@ class NitroRepository(context: Context) {
             }
         }
 
+    suspend fun fetchChannelClipsByPeriod(
+        login: String,
+        period: FfiClipPeriod,
+        limit: UInt = 20u,
+    ): List<FfiChannelClip> =
+        withContext(Dispatchers.IO) {
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.fetchChannelClipsByPeriod(login.trim().lowercase(), period, limit)
+            }
+        }
+
     suspend fun fetchChannelSchedule(
         login: String,
         limit: UInt = 15u,
@@ -466,6 +480,20 @@ class NitroRepository(context: Context) {
                 }
             } else {
                 client.resolveStream(channelLogin, null)
+            }
+        }
+
+    suspend fun resolveVodStream(videoId: String): FfiResolvedVod =
+        withContext(Dispatchers.IO) {
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.resolveVodStream(videoId.trim())
+            }
+        }
+
+    suspend fun resolveClipStream(slug: String): FfiResolvedClip =
+        withContext(Dispatchers.IO) {
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.resolveClipStream(slug.trim())
             }
         }
 

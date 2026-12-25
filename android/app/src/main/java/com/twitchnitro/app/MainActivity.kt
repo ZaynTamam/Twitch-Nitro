@@ -77,6 +77,7 @@ import com.twitchnitro.app.data.shouldTriggerAutoReconnect
 import com.twitchnitro.app.data.suspendRunCatching
 import com.twitchnitro.app.perf.StartupProfiler
 import com.twitchnitro.app.player.FeedPreviewController
+import com.twitchnitro.app.player.PlaybackContentKind
 import com.twitchnitro.app.player.PlaybackService
 import com.twitchnitro.app.player.PlayerEngineRegistry
 import com.twitchnitro.app.player.VideoPlayerEngine
@@ -90,7 +91,10 @@ import com.twitchnitro.app.ui.components.NitroBottomNavBar
 import com.twitchnitro.app.ui.components.OfflineStatusBanner
 import com.twitchnitro.app.ui.screens.BrowseScreen
 import com.twitchnitro.app.ui.screens.BrowseTab
+import com.twitchnitro.app.ui.screens.ChannelClipUi
+import com.twitchnitro.app.ui.screens.ChannelProfileUi
 import com.twitchnitro.app.ui.screens.ChannelScreen
+import com.twitchnitro.app.ui.screens.ChannelVideoUi
 import com.twitchnitro.app.ui.screens.ChannelViewModel
 import com.twitchnitro.app.ui.screens.FeedTab
 import com.twitchnitro.app.ui.screens.HomeScreen
@@ -121,7 +125,21 @@ sealed interface NitroRoute {
         val avatarUrl: String = "",
         val isPartner: Boolean = false,
         val startedAt: String = "",
-    ) : NitroRoute
+        val contentKind: PlaybackContentKind = PlaybackContentKind.Live,
+        val mediaId: String = "",
+        val durationSeconds: Long = 0L,
+        val createdAt: String = "",
+        val gameName: String = "",
+        val curatorName: String = "",
+        val externalUrl: String = "",
+    ) : NitroRoute {
+        val sessionKey: String
+            get() = when (contentKind) {
+                PlaybackContentKind.Live -> "live-${login.trim().lowercase()}"
+                PlaybackContentKind.Vod -> "vod-${mediaId.trim()}"
+                PlaybackContentKind.Clip -> "clip-${mediaId.trim()}"
+            }
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -629,11 +647,90 @@ private fun TwitchNitroRoot(
                     isPartner = isPartner,
                     startedAt = startedAt,
                 )
-                val sameChannel = activePlayerSession?.login.equals(login, ignoreCase = true)
+                val sameChannel = activePlayerSession?.sessionKey == route.sessionKey
                 activePlayerSession = route
                 scope.launch {
                     predictiveBackProgress.snapTo(0f)
                     if (sameChannel) {
+                        if (reduceMotion) {
+                            playerDragState.snapTo(PlayerSheetAnchor.Expanded)
+                        } else {
+                            playerDragState.animateTo(
+                                PlayerSheetAnchor.Expanded,
+                                NitroMotion.defaultSpatialSpec(false),
+                            )
+                        }
+                    } else {
+                        playerDragState.snapTo(PlayerSheetAnchor.Expanded)
+                    }
+                }
+            }
+        }
+
+    val openVod: (ChannelProfileUi, ChannelVideoUi) -> Unit =
+        remember(feedPreviewController, reduceMotion) {
+            { profile, video ->
+                feedPreviewController.stop()
+                val route = NitroRoute.Player(
+                    login = profile.login,
+                    displayName = profile.displayName,
+                    broadcasterId = profile.broadcasterId,
+                    title = video.title,
+                    viewerCount = video.viewCount,
+                    avatarUrl = profile.avatarUrl,
+                    isPartner = profile.isPartner,
+                    contentKind = PlaybackContentKind.Vod,
+                    mediaId = video.id,
+                    durationSeconds = video.lengthSeconds,
+                    createdAt = video.createdAt,
+                    gameName = video.gameName.orEmpty(),
+                    externalUrl = video.url,
+                )
+                val sameSession = activePlayerSession?.sessionKey == route.sessionKey
+                activePlayerSession = route
+                scope.launch {
+                    predictiveBackProgress.snapTo(0f)
+                    if (sameSession) {
+                        if (reduceMotion) {
+                            playerDragState.snapTo(PlayerSheetAnchor.Expanded)
+                        } else {
+                            playerDragState.animateTo(
+                                PlayerSheetAnchor.Expanded,
+                                NitroMotion.defaultSpatialSpec(false),
+                            )
+                        }
+                    } else {
+                        playerDragState.snapTo(PlayerSheetAnchor.Expanded)
+                    }
+                }
+            }
+        }
+
+    val openClip: (ChannelProfileUi, ChannelClipUi) -> Unit =
+        remember(feedPreviewController, reduceMotion) {
+            { profile, clip ->
+                feedPreviewController.stop()
+                val route = NitroRoute.Player(
+                    login = profile.login,
+                    displayName = profile.displayName,
+                    broadcasterId = profile.broadcasterId,
+                    title = clip.title,
+                    viewerCount = clip.viewCount,
+                    avatarUrl = profile.avatarUrl,
+                    isPartner = profile.isPartner,
+                    contentKind = PlaybackContentKind.Clip,
+                    mediaId = clip.slug,
+                    durationSeconds = clip.durationSeconds.toLong(),
+                    createdAt = clip.createdAt,
+                    gameName = clip.gameName.orEmpty(),
+                    curatorName = clip.curatorName.orEmpty(),
+                    externalUrl = clip.url,
+                )
+                val sameSession = activePlayerSession?.sessionKey == route.sessionKey
+                activePlayerSession = route
+                scope.launch {
+                    predictiveBackProgress.snapTo(0f)
+                    if (sameSession) {
                         if (reduceMotion) {
                             playerDragState.snapTo(PlayerSheetAnchor.Expanded)
                         } else {
@@ -807,6 +904,7 @@ private fun TwitchNitroRoot(
                 onFeedScrollDelta = onFeedScrollDelta,
                 onBack = { activeChannelProfileLogin = null },
                 onSelectTab = channelVm::selectTab,
+                onSelectClipPeriod = channelVm::selectClipPeriod,
                 onRefresh = channelVm::refresh,
                 onRetryProfile = channelVm::retryProfile,
                 onRetryVideos = channelVm::retryVideos,
@@ -824,6 +922,8 @@ private fun TwitchNitroRoot(
                         live.isPartner,
                     )
                 },
+                onOpenVod = openVod,
+                onOpenClip = openClip,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -863,10 +963,10 @@ private fun TwitchNitroRoot(
         // Layer 2: Persistent Draggable Player Overlay (Single VideoStage across Expanded <-> MiniPlayerBar)
         val channel = activePlayerSession
         if (channel != null) {
-            val channelStoreOwner = rememberChannelViewModelStoreOwner(channel.login.lowercase())
+            val channelStoreOwner = rememberChannelViewModelStoreOwner(channel.sessionKey)
             val playerVm: PlayerViewModel = viewModel(
                 viewModelStoreOwner = channelStoreOwner,
-                key = "player-${channel.login.lowercase()}",
+                key = "player-${channel.sessionKey}",
                 factory = remember(repo, playerEngine, channel) {
                     PlayerViewModel.Factory(
                         repo = repo,
@@ -877,22 +977,36 @@ private fun TwitchNitroRoot(
                         title = channel.title,
                         viewerCount = channel.viewerCount,
                         startedAt = channel.startedAt,
+                        contentKind = channel.contentKind,
+                        mediaId = channel.mediaId,
+                        durationSeconds = channel.durationSeconds,
+                        gameName = channel.gameName,
+                        createdAt = channel.createdAt,
+                        curatorName = channel.curatorName,
+                        externalUrl = channel.externalUrl,
                     )
                 },
             )
             val playerState by playerVm.uiState.collectAsStateWithLifecycle()
 
             // Dismiss overlay cleanly when SleepTimer or external notification stops playback.
-            var sawActiveMediaForSession by remember(channel.login) { mutableStateOf(false) }
+            var sawActiveMediaForSession by remember(channel.sessionKey) { mutableStateOf(false) }
             LaunchedEffect(
-                channel.login,
+                channel.sessionKey,
                 playbackState.hasActiveMedia,
+                playbackState.contentKind,
                 playbackState.activeChannelLogin,
+                playbackState.activeMediaId,
                 playbackState.errorMessage,
             ) {
-                if (playbackState.hasActiveMedia &&
-                    playbackState.activeChannelLogin.equals(channel.login, ignoreCase = true)
-                ) {
+                val matchesThisSession = playbackState.contentKind == channel.contentKind &&
+                    when (channel.contentKind) {
+                        PlaybackContentKind.Live ->
+                            playbackState.activeChannelLogin.equals(channel.login, ignoreCase = true)
+                        PlaybackContentKind.Vod, PlaybackContentKind.Clip ->
+                            playbackState.activeMediaId == channel.mediaId && channel.mediaId.isNotBlank()
+                    }
+                if (playbackState.hasActiveMedia && matchesThisSession) {
                     sawActiveMediaForSession = true
                 } else if (
                     sawActiveMediaForSession &&
@@ -904,17 +1018,25 @@ private fun TwitchNitroRoot(
                 }
             }
 
-            // Connect IRC chat ONLY while app is foregrounded, not in PiP, and overlay is Expanded (BUG-10).
-            LaunchedEffect(isAppForeground, isInPipMode, isPlayerExpandedOrDragging) {
-                playerVm.setChatActive(isAppForeground && !isInPipMode && isPlayerExpandedOrDragging)
+            // Connect IRC chat ONLY for Live mode while app is foregrounded, not in PiP, and overlay is Expanded (BUG-10).
+            LaunchedEffect(channel.sessionKey, isAppForeground, isInPipMode, isPlayerExpandedOrDragging) {
+                playerVm.setChatActive(
+                    channel.contentKind == PlaybackContentKind.Live &&
+                        isAppForeground &&
+                        !isInPipMode &&
+                        isPlayerExpandedOrDragging,
+                )
             }
 
             // Safely recover errored player/chat on offline -> online transition without touching healthy streams.
-            var playerWasOnline by remember(channel.login) { mutableStateOf(isOnline) }
-            LaunchedEffect(channel.login, isOnline) {
+            var playerWasOnline by remember(channel.sessionKey) { mutableStateOf(isOnline) }
+            LaunchedEffect(channel.sessionKey, isOnline) {
                 if (shouldTriggerAutoReconnect(wasOnline = playerWasOnline, isNowOnline = isOnline)) {
                     playerVm.onNetworkRestored(
-                        isChatVisible = isAppForeground && !isInPipMode && isPlayerExpandedOrDragging,
+                        isChatVisible = channel.contentKind == PlaybackContentKind.Live &&
+                            isAppForeground &&
+                            !isInPipMode &&
+                            isPlayerExpandedOrDragging,
                     )
                 }
                 playerWasOnline = isOnline
@@ -924,12 +1046,12 @@ private fun TwitchNitroRoot(
             val shouldAutoPip = isPlayerExpandedOrDragging &&
                 playerState.playback.isPlaying &&
                 !playerState.playback.isAudioOnly
-            DisposableEffect(channel.login, shouldAutoPip) {
+            DisposableEffect(channel.sessionKey, shouldAutoPip) {
                 onWatchingChanged(shouldAutoPip)
                 onDispose {}
             }
 
-            DisposableEffect(channel.login) {
+            DisposableEffect(channel.sessionKey) {
                 onDispose {
                     playerVm.setChatActive(false)
                     onResetOrientation()
@@ -1015,6 +1137,11 @@ private fun TwitchNitroRoot(
                 },
                 onRetryStream = playerVm::resolveAndPlay,
                 onReloadLiveEdge = playerVm::reloadLiveEdge,
+                onSeekTo = playerVm::seekTo,
+                onSeekBy = playerVm::seekBy,
+                onSelectPlaybackSpeed = playerVm::setPlaybackSpeed,
+                onReplay = playerVm::replay,
+                onRefreshPosition = playerVm::refreshPositionSnapshot,
                 onSelectQuality = playerVm::selectQuality,
                 onTogglePlayPause = playerVm::togglePlayPause,
                 onToggleMute = playerVm::toggleMute,

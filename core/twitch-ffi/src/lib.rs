@@ -7,8 +7,9 @@ use twitch_core::irc::{ChatAuth, ChatSessionHandle};
 use twitch_core::models::{
     AuthSession, AuthUser, CategoryInfo, ChannelClip, ChannelPanel, ChannelProfile,
     ChannelScheduleSegment, ChannelSearchItem, ChannelVideo, ChatBadge, ChatConnectionState,
-    ChatEvent, ChatMessage, ChatRoomState, ChatSegment, DeviceCodeChallenge, EmoteProvider,
-    LiveChannel, PkceAuthRequest, ResolvedStream, StreamVariant,
+    ChatEvent, ChatMessage, ChatRoomState, ChatSegment, ClipPeriod, ClipQuality,
+    DeviceCodeChallenge, EmoteProvider, LiveChannel, PkceAuthRequest, ResolvedClip, ResolvedStream,
+    ResolvedVod, StreamVariant,
 };
 use twitch_core::TwitchCore;
 
@@ -36,6 +37,8 @@ pub enum FfiError {
     ChannelOffline { channel: String },
     #[error("Stream unavailable: {msg}")]
     StreamUnavailable { msg: String },
+    #[error("Subscriber-only content: {msg}")]
+    SubscriberOnly { msg: String },
     #[error("Chat error: {msg}")]
     Irc { msg: String },
     #[error("Invalid input: {msg}")]
@@ -58,6 +61,7 @@ impl From<CoreError> for FfiError {
             CoreError::Unauthorized(msg) => Self::Unauthorized { msg },
             CoreError::ChannelOffline(channel) => Self::ChannelOffline { channel },
             CoreError::StreamUnavailable(msg) => Self::StreamUnavailable { msg },
+            CoreError::SubscriberOnly(msg) => Self::SubscriberOnly { msg },
             CoreError::Irc(msg) => Self::Irc { msg },
             CoreError::InvalidInput(msg) => Self::InvalidInput { msg },
         }
@@ -213,12 +217,41 @@ pub struct FfiStreamVariant {
     pub is_audio_only: bool,
 }
 
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum FfiClipPeriod {
+    LastDay,
+    LastWeek,
+    LastMonth,
+    AllTime,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiResolvedStream {
     pub channel_login: String,
     pub master_playlist_url: String,
     pub variants: Vec<FfiStreamVariant>,
     pub resolver_name: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiResolvedVod {
+    pub video_id: String,
+    pub master_playlist_url: String,
+    pub variants: Vec<FfiStreamVariant>,
+    pub resolver_name: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiClipQuality {
+    pub quality: String,
+    pub frame_rate: u32,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiResolvedClip {
+    pub slug: String,
+    pub qualities: Vec<FfiClipQuality>,
 }
 
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
@@ -458,6 +491,19 @@ impl NitroClient {
         Ok(list.into_iter().map(Into::into).collect())
     }
 
+    pub async fn fetch_channel_clips_by_period(
+        &self,
+        login: String,
+        period: FfiClipPeriod,
+        limit: u32,
+    ) -> Result<Vec<FfiChannelClip>, FfiError> {
+        let list = self
+            .core
+            .fetch_channel_clips_by_period(&login, period.into(), limit)
+            .await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
     pub async fn fetch_channel_schedule(
         &self,
         login: String,
@@ -496,6 +542,14 @@ impl NitroClient {
             .resolve_stream(&channel_login, oauth_token.as_deref())
             .await?
             .into())
+    }
+
+    pub async fn resolve_vod_stream(&self, video_id: String) -> Result<FfiResolvedVod, FfiError> {
+        Ok(self.core.resolve_vod_stream(&video_id).await?.into())
+    }
+
+    pub async fn resolve_clip_stream(&self, slug: String) -> Result<FfiResolvedClip, FfiError> {
+        Ok(self.core.resolve_clip_stream(&slug).await?.into())
     }
 
     pub async fn join_chat(
@@ -747,6 +801,17 @@ impl From<StreamVariant> for FfiStreamVariant {
     }
 }
 
+impl From<FfiClipPeriod> for ClipPeriod {
+    fn from(v: FfiClipPeriod) -> Self {
+        match v {
+            FfiClipPeriod::LastDay => Self::LastDay,
+            FfiClipPeriod::LastWeek => Self::LastWeek,
+            FfiClipPeriod::LastMonth => Self::LastMonth,
+            FfiClipPeriod::AllTime => Self::AllTime,
+        }
+    }
+}
+
 impl From<ResolvedStream> for FfiResolvedStream {
     fn from(v: ResolvedStream) -> Self {
         Self {
@@ -754,6 +819,36 @@ impl From<ResolvedStream> for FfiResolvedStream {
             master_playlist_url: v.master_playlist_url,
             variants: v.variants.into_iter().map(Into::into).collect(),
             resolver_name: v.resolver_name,
+        }
+    }
+}
+
+impl From<ResolvedVod> for FfiResolvedVod {
+    fn from(v: ResolvedVod) -> Self {
+        Self {
+            video_id: v.video_id,
+            master_playlist_url: v.master_playlist_url,
+            variants: v.variants.into_iter().map(Into::into).collect(),
+            resolver_name: v.resolver_name,
+        }
+    }
+}
+
+impl From<ClipQuality> for FfiClipQuality {
+    fn from(v: ClipQuality) -> Self {
+        Self {
+            quality: v.quality,
+            frame_rate: v.frame_rate,
+            url: v.url,
+        }
+    }
+}
+
+impl From<ResolvedClip> for FfiResolvedClip {
+    fn from(v: ResolvedClip) -> Self {
+        Self {
+            slug: v.slug,
+            qualities: v.qualities.into_iter().map(Into::into).collect(),
         }
     }
 }

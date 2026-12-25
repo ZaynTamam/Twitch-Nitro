@@ -1,6 +1,9 @@
-use crate::config::{TWITCH_GQL_URL, TWITCH_USHER_HLS_BASE, TWITCH_WEB_CLIENT_ID};
+use crate::config::{
+    TWITCH_GQL_URL, TWITCH_USHER_HLS_BASE, TWITCH_USHER_VOD_BASE, TWITCH_WEB_CLIENT_ID,
+};
 use crate::error::CoreError;
-use crate::models::{ResolvedStream, StreamVariant};
+use crate::models::{ClipQuality, ResolvedClip, ResolvedStream, ResolvedVod, StreamVariant};
+use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::future::Future;
@@ -348,6 +351,356 @@ fn parse_m3u8_attributes(input: &str) -> HashMap<String, String> {
     map
 }
 
+/// Evaluates a parsed Twitch playback access token JSON payload for subscriber-only or forbidden access.
+fn check_vod_token_restrictions(token_value_json: &str) -> Result<bool, CoreError> {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(token_value_json) else {
+        return Ok(false);
+    };
+    let forbidden = parsed
+        .pointer("/authorization/forbidden")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if forbidden {
+        let reason = parsed
+            .pointer("/authorization/reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("restricted")
+            .to_string();
+        return Err(CoreError::SubscriberOnly(reason));
+    }
+    let has_restricted_bitrates = parsed
+        .pointer("/chansub/restricted_bitrates")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| !arr.is_empty());
+    Ok(has_restricted_bitrates)
+}
+
+async fn resolve_vod_with_player_type(
+    http: &reqwest::Client,
+    video_id: &str,
+    player_type: &'static str,
+) -> Result<ResolvedVod, CoreError> {
+    let gql = r#"
+        query VideoPlaybackAccessToken($id: ID!, $playerType: String!) {
+            videoPlaybackAccessToken(
+                id: $id,
+                params: {
+                    platform: "web",
+                    playerBackend: "mediaplayer",
+                    playerType: $playerType
+                }
+            ) {
+                value
+                signature
+            }
+        }
+    "#;
+
+    let resp = http
+        .post(TWITCH_GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": gql,
+            "variables": {
+                "id": video_id,
+                "playerType": player_type
+            }
+        }))
+        .send()
+        .await?;
+
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: status.as_u16(),
+            message: body,
+        });
+    }
+
+    let parsed: serde_json::Value = serde_json::from_str(&body)?;
+    let token_obj = parsed
+        .pointer("/data/videoPlaybackAccessToken")
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| CoreError::StreamUnavailable("missing VOD playback access token".into()))?;
+
+    let sig = token_obj
+        .get("signature")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CoreError::Decode("missing VOD token signature".into()))?;
+    let value = token_obj
+        .get("value")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CoreError::Decode("missing VOD token value".into()))?;
+
+    let has_restricted_bitrates = check_vod_token_restrictions(value)?;
+
+    let p_rand = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.subsec_nanos() % 9_000_000) + 1_000_000)
+        .unwrap_or(1_234_567);
+
+    let mut master_url = reqwest::Url::parse(&format!("{TWITCH_USHER_VOD_BASE}/{video_id}.m3u8"))
+        .map_err(|e| CoreError::StreamUnavailable(e.to_string()))?;
+
+    master_url
+        .query_pairs_mut()
+        .append_pair("allow_source", "true")
+        .append_pair("allow_audio_only", "true")
+        .append_pair("player_backend", "mediaplayer")
+        .append_pair("playlist_include_framerate", "true")
+        .append_pair("sig", sig)
+        .append_pair("token", value)
+        .append_pair("p", &p_rand.to_string());
+
+    let usher_resp = http.get(master_url.clone()).send().await?;
+    let usher_status = usher_resp.status();
+    let playlist_text = usher_resp.text().await?;
+
+    if usher_status.as_u16() == 403 {
+        return Err(CoreError::SubscriberOnly(
+            "VOD playback is restricted to subscribers".into(),
+        ));
+    }
+    if usher_status.as_u16() == 404 {
+        return Err(CoreError::StreamUnavailable(format!(
+            "VOD {video_id} not found"
+        )));
+    }
+    if !usher_status.is_success() {
+        return Err(CoreError::StreamUnavailable(format!(
+            "VOD usher returned HTTP {}: {}",
+            usher_status.as_u16(),
+            playlist_text.chars().take(160).collect::<String>()
+        )));
+    }
+
+    let variants = parse_hls_master_playlist(&playlist_text);
+    if variants.is_empty() {
+        if has_restricted_bitrates {
+            return Err(CoreError::SubscriberOnly(
+                "all VOD qualities require a subscription".into(),
+            ));
+        }
+        return Err(CoreError::StreamUnavailable(
+            "VOD playlist contained no playable variants".into(),
+        ));
+    }
+
+    Ok(ResolvedVod {
+        video_id: video_id.to_string(),
+        master_playlist_url: master_url.to_string(),
+        variants,
+        resolver_name: if player_type == "embed" {
+            "twitch-gql-vod-embed".to_string()
+        } else {
+            "twitch-gql-vod-site".to_string()
+        },
+    })
+}
+
+/// Resolves a public VOD HLS master playlist via unauthenticated Twitch GQL + Usher.
+pub async fn resolve_vod_stream(
+    http: &reqwest::Client,
+    video_id: &str,
+) -> Result<ResolvedVod, CoreError> {
+    let cleaned = video_id.trim();
+    if cleaned.is_empty() || !cleaned.chars().all(|c| c.is_ascii_digit()) {
+        return Err(CoreError::InvalidInput(
+            "video ID must be numeric and non-empty".into(),
+        ));
+    }
+    match resolve_vod_with_player_type(http, cleaned, "site").await {
+        Ok(vod) => Ok(vod),
+        Err(err @ CoreError::SubscriberOnly(_)) => Err(err),
+        Err(first_err) => {
+            tracing::warn!(error = %first_err, "VOD site resolver failed, trying embed fallback");
+            resolve_vod_with_player_type(http, cleaned, "embed").await
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct GqlClipPlaybackResponse {
+    #[serde(default)]
+    data: Option<GqlClipPlaybackData>,
+}
+
+#[derive(Deserialize)]
+struct GqlClipPlaybackData {
+    #[serde(default)]
+    clip: Option<GqlClipPlaybackNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlClipPlaybackNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    slug: String,
+    #[serde(
+        default,
+        rename = "videoQualities",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    video_qualities: Vec<Option<GqlClipVideoQuality>>,
+    #[serde(default, rename = "playbackAccessToken")]
+    playback_access_token: Option<GqlClipAccessToken>,
+}
+
+#[derive(Deserialize)]
+struct GqlClipVideoQuality {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    quality: String,
+    #[serde(
+        default,
+        rename = "frameRate",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    frame_rate: f32,
+    #[serde(
+        default,
+        rename = "sourceURL",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    source_url: String,
+}
+
+#[derive(Deserialize)]
+struct GqlClipAccessToken {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    signature: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    value: String,
+}
+
+fn sign_clip_source_url(source_url: &str, sig: &str, token: &str) -> Result<String, CoreError> {
+    let mut url = reqwest::Url::parse(source_url.trim())
+        .map_err(|e| CoreError::Decode(format!("invalid clip source URL: {e}")))?;
+    url.query_pairs_mut()
+        .append_pair("sig", sig)
+        .append_pair("token", token);
+    Ok(url.to_string())
+}
+
+fn parse_clip_quality_height(quality: &str) -> u32 {
+    let digits: String = quality.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u32>().unwrap_or(0)
+}
+
+fn parse_clip_playback_payload(body: &str, fallback_slug: &str) -> Result<ResolvedClip, CoreError> {
+    let parsed: GqlClipPlaybackResponse = serde_json::from_str(body)?;
+    let clip = parsed
+        .data
+        .and_then(|d| d.clip)
+        .ok_or_else(|| CoreError::StreamUnavailable("clip not found or unavailable".into()))?;
+    let token = clip
+        .playback_access_token
+        .ok_or_else(|| CoreError::StreamUnavailable("missing clip playback token".into()))?;
+
+    if token.signature.trim().is_empty() || token.value.trim().is_empty() {
+        return Err(CoreError::Decode("incomplete clip playback token".into()));
+    }
+
+    let _ = check_vod_token_restrictions(&token.value)?;
+
+    let mut qualities = Vec::new();
+    for item in clip.video_qualities.into_iter().flatten() {
+        let src = item.source_url.trim();
+        if src.is_empty() {
+            continue;
+        }
+        let signed = sign_clip_source_url(src, &token.signature, &token.value)?;
+        let quality_label = item.quality.trim().to_string();
+        let fps = if item.frame_rate.is_finite() && item.frame_rate > 0.0 {
+            item.frame_rate.round() as u32
+        } else {
+            0
+        };
+        qualities.push(ClipQuality {
+            quality: if quality_label.is_empty() {
+                "Source".to_string()
+            } else {
+                quality_label
+            },
+            frame_rate: fps,
+            url: signed,
+        });
+    }
+
+    if qualities.is_empty() {
+        return Err(CoreError::StreamUnavailable(
+            "clip has no playable video qualities".into(),
+        ));
+    }
+
+    qualities.sort_by(|a, b| {
+        parse_clip_quality_height(&b.quality)
+            .cmp(&parse_clip_quality_height(&a.quality))
+            .then_with(|| b.frame_rate.cmp(&a.frame_rate))
+    });
+
+    let resolved_slug = if clip.slug.trim().is_empty() {
+        fallback_slug.to_string()
+    } else {
+        clip.slug.trim().to_string()
+    };
+
+    Ok(ResolvedClip {
+        slug: resolved_slug,
+        qualities,
+    })
+}
+
+/// Resolves playable signed MP4 qualities for a public Twitch clip via GQL.
+pub async fn resolve_clip_stream(
+    http: &reqwest::Client,
+    slug: &str,
+) -> Result<ResolvedClip, CoreError> {
+    let cleaned = slug.trim();
+    if cleaned.is_empty() {
+        return Err(CoreError::InvalidInput("clip slug cannot be empty".into()));
+    }
+
+    let gql = r#"
+        query ClipPlayback($slug: ID!) {
+            clip(slug: $slug) {
+                slug
+                videoQualities {
+                    quality
+                    frameRate
+                    sourceURL
+                }
+                playbackAccessToken(params: { platform: "web", playerType: "site" }) {
+                    signature
+                    value
+                }
+            }
+        }
+    "#;
+
+    let resp = http
+        .post(TWITCH_GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": gql,
+            "variables": { "slug": cleaned }
+        }))
+        .send()
+        .await?;
+
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: status.as_u16(),
+            message: body,
+        });
+    }
+
+    parse_clip_playback_payload(&body, cleaned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,5 +743,50 @@ https://video-weaver.example/v1/playlist/audio.m3u8
             req.headers().get("Client-Id").and_then(|v| v.to_str().ok()),
             Some(TWITCH_WEB_CLIENT_ID)
         );
+    }
+
+    #[test]
+    fn detects_subscriber_only_vod_token() {
+        let forbidden_token = r#"{"authorization":{"forbidden":true,"reason":"SUB_ONLY"},"chansub":{"restricted_bitrates":["chunked"]}}"#;
+        let err = check_vod_token_restrictions(forbidden_token);
+        assert!(matches!(err, Err(CoreError::SubscriberOnly(_))));
+
+        let restricted_token = r#"{"authorization":{"forbidden":false,"reason":""},"chansub":{"restricted_bitrates":["chunked","720p60"]}}"#;
+        let restricted = check_vod_token_restrictions(restricted_token);
+        assert!(matches!(restricted, Ok(true)));
+
+        let open_token = r#"{"authorization":{"forbidden":false,"reason":""},"chansub":{"restricted_bitrates":[]}}"#;
+        let open = check_vod_token_restrictions(open_token);
+        assert!(matches!(open, Ok(false)));
+    }
+
+    #[test]
+    fn parses_and_sorts_clip_qualities_and_preserves_existing_query_params() {
+        let payload = r#"{
+            "data": {
+                "clip": {
+                    "slug": "AwesomeClip123",
+                    "videoQualities": [
+                        { "quality": "480", "frameRate": 30, "sourceURL": "https://cdn.example/clip/480.mp4" },
+                        { "quality": "1080", "frameRate": 60, "sourceURL": "https://cdn.example/clip/1080.mp4?foo=bar" },
+                        { "quality": "720", "frameRate": null, "sourceURL": "https://cdn.example/clip/720.mp4" }
+                    ],
+                    "playbackAccessToken": {
+                        "signature": "abc123",
+                        "value": "{\"authorization\":{\"forbidden\":false,\"reason\":\"\"}}"
+                    }
+                }
+            }
+        }"#;
+        let parsed = parse_clip_playback_payload(payload, "fallback").expect("valid clip payload");
+        assert_eq!(parsed.slug, "AwesomeClip123");
+        assert_eq!(parsed.qualities.len(), 3);
+        assert_eq!(parsed.qualities[0].quality, "1080");
+        assert_eq!(parsed.qualities[0].frame_rate, 60);
+        assert!(parsed.qualities[0].url.contains("foo=bar&sig=abc123&token="));
+        assert_eq!(parsed.qualities[1].quality, "720");
+        assert_eq!(parsed.qualities[1].frame_rate, 0);
+        assert!(parsed.qualities[1].url.contains("?sig=abc123&token="));
+        assert_eq!(parsed.qualities[2].quality, "480");
     }
 }

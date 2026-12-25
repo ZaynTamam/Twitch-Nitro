@@ -28,7 +28,19 @@ import uniffi.twitch_ffi.FfiChannelPanel
 import uniffi.twitch_ffi.FfiChannelProfile
 import uniffi.twitch_ffi.FfiChannelScheduleSegment
 import uniffi.twitch_ffi.FfiChannelVideo
+import uniffi.twitch_ffi.FfiClipPeriod
 import uniffi.twitch_ffi.FfiLiveChannel
+
+enum class ClipPeriodFilter(
+    val label: String,
+    val headerLabel: String,
+    val ffiPeriod: FfiClipPeriod,
+) {
+    LastDay("24h", "TOP CLIPS (LAST 24 HOURS)", FfiClipPeriod.LAST_DAY),
+    LastWeek("7d", "TOP CLIPS (LAST 7 DAYS)", FfiClipPeriod.LAST_WEEK),
+    LastMonth("30d", "TOP CLIPS (LAST 30 DAYS)", FfiClipPeriod.LAST_MONTH),
+    AllTime("All", "TOP CLIPS (ALL TIME)", FfiClipPeriod.ALL_TIME),
+}
 
 enum class ChannelTab(val label: String) {
     Home("Home"),
@@ -110,6 +122,7 @@ data class ChannelUiState(
     val videosLoaded: Boolean = false,
     val isLoadingVideos: Boolean = false,
     val videosError: String? = null,
+    val activeClipPeriod: ClipPeriodFilter = ClipPeriodFilter.LastMonth,
     val clips: List<ChannelClipUi> = emptyList(),
     val clipsLoaded: Boolean = false,
     val isLoadingClips: Boolean = false,
@@ -277,6 +290,8 @@ class ChannelViewModel(
     private val _uiState = MutableStateFlow(ChannelUiState(login = normalizedLogin))
     val uiState: StateFlow<ChannelUiState> = _uiState.asStateFlow()
 
+    private val clipsCache = mutableMapOf<ClipPeriodFilter, List<ChannelClipUi>>()
+
     private var profileJob: Job? = null
     private var videosJob: Job? = null
     private var clipsJob: Job? = null
@@ -292,12 +307,39 @@ class ChannelViewModel(
         ensureTabLoaded(tab)
     }
 
+    fun selectClipPeriod(period: ClipPeriodFilter) {
+        if (_uiState.value.activeClipPeriod == period && _uiState.value.clipsLoaded) return
+        val cached = clipsCache[period]
+        if (cached != null) {
+            clipsJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    activeClipPeriod = period,
+                    clips = cached,
+                    clipsLoaded = true,
+                    isLoadingClips = false,
+                    clipsError = null,
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                activeClipPeriod = period,
+                clips = emptyList(),
+                clipsLoaded = false,
+                clipsError = null,
+            )
+        }
+        loadClips(period = period, force = true)
+    }
+
     fun refresh() {
         val activeTab = _uiState.value.activeTab
         loadProfileAndRecentVideos(isPullToRefresh = true)
         when (activeTab) {
             ChannelTab.Videos -> loadVideos(force = true)
-            ChannelTab.Clips -> loadClips(force = true)
+            ChannelTab.Clips -> loadClips(period = _uiState.value.activeClipPeriod, force = true)
             ChannelTab.Schedule -> loadSchedule(force = true)
             ChannelTab.Home, ChannelTab.About -> Unit
         }
@@ -312,7 +354,7 @@ class ChannelViewModel(
     }
 
     fun retryClips() {
-        loadClips(force = true)
+        loadClips(period = _uiState.value.activeClipPeriod, force = true)
     }
 
     fun retrySchedule() {
@@ -326,7 +368,7 @@ class ChannelViewModel(
         }
         when (state.activeTab) {
             ChannelTab.Videos -> if (state.videosError != null) loadVideos(force = true)
-            ChannelTab.Clips -> if (state.clipsError != null) loadClips(force = true)
+            ChannelTab.Clips -> if (state.clipsError != null) loadClips(period = state.activeClipPeriod, force = true)
             ChannelTab.Schedule -> if (state.scheduleError != null) loadSchedule(force = true)
             ChannelTab.Home, ChannelTab.About -> Unit
         }
@@ -336,7 +378,9 @@ class ChannelViewModel(
         val state = _uiState.value
         when (tab) {
             ChannelTab.Videos -> if (!state.videosLoaded && !state.isLoadingVideos) loadVideos(force = false)
-            ChannelTab.Clips -> if (!state.clipsLoaded && !state.isLoadingClips) loadClips(force = false)
+            ChannelTab.Clips -> if (!state.clipsLoaded && !state.isLoadingClips) {
+                loadClips(period = state.activeClipPeriod, force = false)
+            }
             ChannelTab.Schedule -> if (!state.scheduleLoaded && !state.isLoadingSchedule) loadSchedule(force = false)
             ChannelTab.Home, ChannelTab.About -> Unit
         }
@@ -424,32 +468,39 @@ class ChannelViewModel(
         }
     }
 
-    private fun loadClips(force: Boolean) {
+    private fun loadClips(period: ClipPeriodFilter, force: Boolean) {
         if (!force && (_uiState.value.clipsLoaded || clipsJob?.isActive == true)) return
         clipsJob?.cancel()
         clipsJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingClips = true, clipsError = null) }
-            suspendRunCatching { repo.fetchChannelClips(normalizedLogin, 20u) }
-                .fold(
-                    onSuccess = { list ->
+            suspendRunCatching {
+                repo.fetchChannelClipsByPeriod(normalizedLogin, period.ffiPeriod, 20u)
+            }.fold(
+                onSuccess = { list ->
+                    val mapped = list.map(::toClipUi)
+                    clipsCache[period] = mapped
+                    if (_uiState.value.activeClipPeriod == period) {
                         _uiState.update {
                             it.copy(
-                                clips = list.map(::toClipUi),
+                                clips = mapped,
                                 clipsLoaded = true,
                                 isLoadingClips = false,
                                 clipsError = null,
                             )
                         }
-                    },
-                    onFailure = { err ->
+                    }
+                },
+                onFailure = { err ->
+                    if (_uiState.value.activeClipPeriod == period) {
                         _uiState.update {
                             it.copy(
                                 isLoadingClips = false,
                                 clipsError = err.toUserFriendlyMessage(),
                             )
                         }
-                    },
-                )
+                    }
+                },
+            )
         }
     }
 
