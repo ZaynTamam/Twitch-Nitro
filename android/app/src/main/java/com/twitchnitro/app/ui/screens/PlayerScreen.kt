@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.media.AudioManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -15,9 +16,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,7 +44,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Brightness6
@@ -69,6 +75,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -78,9 +85,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,6 +104,7 @@ import androidx.media3.ui.compose.ContentFrame
 import com.twitchnitro.app.data.ChatFontSizePreset
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.player.SleepTimerController
+import com.twitchnitro.app.player.VideoAspectRatioMode
 import com.twitchnitro.app.player.VideoPlayerEngine
 import com.twitchnitro.app.player.formatSleepTimerBadgeMinutes
 import com.twitchnitro.app.player.formatSleepTimerCountdown
@@ -107,9 +117,12 @@ import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
 import com.twitchnitro.app.ui.theme.NitroColors
 import com.twitchnitro.app.ui.theme.NitroMotion
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 private enum class GestureOverlayKind { Brightness, Volume }
+private enum class ActiveStageGesture { None, Brightness, Volume, Minimize, Pinch, Ignored }
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -123,6 +136,7 @@ fun PlayerScreen(
     isInPipMode: Boolean,
     onBack: () -> Unit,
     onRetryStream: () -> Unit,
+    onReloadLiveEdge: () -> Boolean = { false },
     onSelectQuality: (QualityOption) -> Unit,
     onTogglePlayPause: () -> Unit,
     onToggleMute: () -> Unit,
@@ -143,10 +157,48 @@ fun PlayerScreen(
     val currentView = LocalView.current
     val context = LocalContext.current
     var showHud by remember { mutableStateOf(true) }
+    var isLocked by remember { mutableStateOf(false) }
+    var showUnlockPill by remember { mutableStateOf(false) }
+    var unlockPillSeq by remember { mutableIntStateOf(0) }
+    var aspectMode by remember { mutableStateOf(VideoAspectRatioMode.Fit) }
+    var aspectToastLabel by remember { mutableStateOf<String?>(null) }
+    var aspectToastSeq by remember { mutableIntStateOf(0) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
 
+    val initialBrightness = remember(currentView) {
+        (currentView.context as? Activity)?.window?.attributes?.screenBrightness
+            ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    }
+
+    val applyAspectMode: (VideoAspectRatioMode) -> Unit = { nextMode ->
+        aspectMode = nextMode
+        aspectToastLabel = nextMode.label
+        aspectToastSeq += 1
+    }
+
+    LaunchedEffect(isLandscape) {
+        if (!isLandscape && aspectMode != VideoAspectRatioMode.Fit) {
+            aspectMode = VideoAspectRatioMode.Fit
+        }
+    }
+
+    LaunchedEffect(aspectToastSeq) {
+        if (aspectToastSeq == 0) return@LaunchedEffect
+        delay(800L)
+        aspectToastLabel = null
+    }
+
+    LaunchedEffect(isLocked, showUnlockPill, unlockPillSeq) {
+        if (isLocked && showUnlockPill) {
+            delay(3_000L)
+            showUnlockPill = false
+        }
+    }
+
     BackHandler(enabled = isLandscape && !isInPipMode) {
+        isLocked = false
+        showUnlockPill = false
         onExitFullscreen()
     }
 
@@ -174,19 +226,22 @@ fun PlayerScreen(
 
     DisposableEffect(currentView) {
         onDispose {
+            isLocked = false
+            showUnlockPill = false
+            aspectMode = VideoAspectRatioMode.Fit
             val window = (currentView.context as? Activity)?.window
             if (window != null) {
                 val lp = window.attributes
-                if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
-                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                if (lp.screenBrightness != initialBrightness) {
+                    lp.screenBrightness = initialBrightness
                     window.attributes = lp
                 }
             }
         }
     }
 
-    LaunchedEffect(showHud, state.playback.isPlaying) {
-        if (showHud && state.playback.isPlaying) {
+    LaunchedEffect(showHud, isLocked, state.playback.isPlaying) {
+        if (showHud && !isLocked && state.playback.isPlaying) {
             delay(3_500L)
             showHud = false
         }
@@ -223,9 +278,40 @@ fun PlayerScreen(
                 playerEngine = playerEngine,
                 isLandscape = true,
                 showHud = showHud,
-                onToggleHud = { showHud = !showHud },
+                isLocked = isLocked,
+                showUnlockPill = showUnlockPill,
+                aspectMode = aspectMode,
+                aspectToastLabel = aspectToastLabel,
+                onStageTap = {
+                    if (isLocked) {
+                        showUnlockPill = !showUnlockPill
+                        if (showUnlockPill) unlockPillSeq += 1
+                    } else {
+                        showHud = !showHud
+                    }
+                },
+                onLockScreen = {
+                    isLocked = true
+                    showHud = false
+                    showUnlockPill = true
+                    unlockPillSeq += 1
+                },
+                onUnlockScreen = {
+                    isLocked = false
+                    showUnlockPill = false
+                    showHud = true
+                },
+                onCycleAspectMode = { applyAspectMode(aspectMode.next()) },
+                onPinchZoom = { zoomToFill ->
+                    val target = if (zoomToFill) VideoAspectRatioMode.Fill else VideoAspectRatioMode.Fit
+                    if (aspectMode != target) {
+                        applyAspectMode(target)
+                    }
+                },
                 onBack = onExitFullscreen,
+                onMinimize = onBack,
                 onRetry = onRetryStream,
+                onReloadLiveEdge = onReloadLiveEdge,
                 onTogglePlayPause = onTogglePlayPause,
                 onToggleMute = onToggleMute,
                 onOpenQuality = { showQualitySheet = true },
@@ -268,9 +354,40 @@ fun PlayerScreen(
                 playerEngine = playerEngine,
                 isLandscape = false,
                 showHud = showHud,
-                onToggleHud = { showHud = !showHud },
+                isLocked = isLocked,
+                showUnlockPill = showUnlockPill,
+                aspectMode = aspectMode,
+                aspectToastLabel = aspectToastLabel,
+                onStageTap = {
+                    if (isLocked) {
+                        showUnlockPill = !showUnlockPill
+                        if (showUnlockPill) unlockPillSeq += 1
+                    } else {
+                        showHud = !showHud
+                    }
+                },
+                onLockScreen = {
+                    isLocked = true
+                    showHud = false
+                    showUnlockPill = true
+                    unlockPillSeq += 1
+                },
+                onUnlockScreen = {
+                    isLocked = false
+                    showUnlockPill = false
+                    showHud = true
+                },
+                onCycleAspectMode = { applyAspectMode(aspectMode.next()) },
+                onPinchZoom = { zoomToFill ->
+                    val target = if (zoomToFill) VideoAspectRatioMode.Fill else VideoAspectRatioMode.Fit
+                    if (aspectMode != target) {
+                        applyAspectMode(target)
+                    }
+                },
                 onBack = onBack,
+                onMinimize = onBack,
                 onRetry = onRetryStream,
+                onReloadLiveEdge = onReloadLiveEdge,
                 onTogglePlayPause = onTogglePlayPause,
                 onToggleMute = onToggleMute,
                 onOpenQuality = { showQualitySheet = true },
@@ -346,6 +463,7 @@ fun PlayerScreen(
 fun Media3VideoSurface(
     playerEngine: VideoPlayerEngine,
     modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Fit,
 ) {
     val playback by playerEngine.state.collectAsStateWithLifecycle()
     val player = remember(playerEngine, playback.playerGeneration) {
@@ -355,6 +473,7 @@ fun Media3VideoSurface(
         ContentFrame(
             player = player,
             keepContentOnReset = false,
+            contentScale = contentScale,
             modifier = modifier,
         )
     }
@@ -366,9 +485,19 @@ private fun VideoStage(
     playerEngine: VideoPlayerEngine,
     isLandscape: Boolean,
     showHud: Boolean,
-    onToggleHud: () -> Unit,
+    isLocked: Boolean,
+    showUnlockPill: Boolean,
+    aspectMode: VideoAspectRatioMode,
+    aspectToastLabel: String?,
+    onStageTap: () -> Unit,
+    onLockScreen: () -> Unit,
+    onUnlockScreen: () -> Unit,
+    onCycleAspectMode: () -> Unit,
+    onPinchZoom: (Boolean) -> Unit,
     onBack: () -> Unit,
+    onMinimize: () -> Unit,
     onRetry: () -> Unit,
+    onReloadLiveEdge: () -> Boolean,
     onTogglePlayPause: () -> Unit,
     onToggleMute: () -> Unit,
     onOpenQuality: () -> Unit,
@@ -380,78 +509,233 @@ private fun VideoStage(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
     val latestStageSize by rememberUpdatedState(stageSize)
+    val latestIsLocked by rememberUpdatedState(isLocked)
+    val latestIsLandscape by rememberUpdatedState(isLandscape)
+    val latestOnStageTap by rememberUpdatedState(onStageTap)
+    val latestOnPinchZoom by rememberUpdatedState(onPinchZoom)
+    val latestOnMinimize by rememberUpdatedState(onMinimize)
+
     var gestureOverlay by remember { mutableStateOf<GestureOverlayKind?>(null) }
     var gesturePercent by remember { mutableFloatStateOf(0.5f) }
+    var isDraggingOsd by remember { mutableStateOf(false) }
+    var osdTriggerSeq by remember { mutableIntStateOf(0) }
+
+    var liveSyncStatus by remember { mutableStateOf<String?>(null) }
+    var liveSyncSeq by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(isDraggingOsd, osdTriggerSeq) {
+        if (!isDraggingOsd && gestureOverlay != null) {
+            delay(600L)
+            gestureOverlay = null
+        }
+    }
+
+    LaunchedEffect(liveSyncSeq) {
+        if (liveSyncSeq == 0) return@LaunchedEffect
+        liveSyncStatus = "Syncing..."
+        delay(350L)
+        var waitedMs = 350L
+        while (state.playback.isBuffering && waitedMs < 950L) {
+            delay(100L)
+            waitedMs += 100L
+        }
+        liveSyncStatus = "Synced"
+        delay(750L)
+        liveSyncStatus = null
+    }
+
+    val deadzonePx = with(density) { 28.dp.toPx() }
+    val minimizeThresholdPx = with(density) { 96.dp.toPx() }
 
     Box(
         modifier = modifier
             .background(NitroColors.CanvasBlack)
             .onSizeChanged { stageSize = it }
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = { onToggleHud() })
-            }
-            .pointerInput(Unit) {
-                var activeKind: GestureOverlayKind? = null
-                var accum = 0f
-                try {
-                    detectVerticalDragGestures(
-                        onDragStart = { offset ->
-                            val currentSize = latestStageSize
-                            val isLeftHalf = offset.x < (currentSize.width / 2f)
-                            activeKind = if (isLeftHalf) GestureOverlayKind.Brightness else GestureOverlayKind.Volume
-                            gestureOverlay = activeKind
-                            accum = if (isLeftHalf) {
-                                val act = context as? Activity
-                                val cur = act?.window?.attributes?.screenBrightness ?: 0.5f
-                                if (cur < 0f) 0.5f else cur
-                            } else {
-                                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                curVol.toFloat() / maxVol.toFloat()
-                            }
-                            gesturePercent = accum
-                        },
-                        onVerticalDrag = { _, dragAmount ->
-                            val height = latestStageSize.height.coerceAtLeast(1).toFloat()
-                            val delta = -dragAmount / (height * 0.85f)
-                            accum = (accum + delta).coerceIn(0.02f, 1f)
-                            gesturePercent = accum
-                            when (activeKind) {
-                                GestureOverlayKind.Brightness -> {
-                                    val act = context as? Activity ?: return@detectVerticalDragGestures
-                                    val lp = act.window.attributes
-                                    lp.screenBrightness = accum
-                                    act.window.attributes = lp
+            .pointerInput(deadzonePx, minimizeThresholdPx) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val currentSize = latestStageSize
+                    val locked = latestIsLocked
+                    val landscape = latestIsLandscape
+                    val touchSlop = viewConfiguration.touchSlop
+
+                    val inDeadzone = down.position.x < deadzonePx ||
+                        down.position.x > (currentSize.width - deadzonePx) ||
+                        down.position.y < deadzonePx ||
+                        down.position.y > (currentSize.height - deadzonePx)
+
+                    var activeMode = ActiveStageGesture.None
+                    var movedBeyondSlop = false
+                    var accum = 0.5f
+                    var totalMinimizeDy = 0f
+                    var pinchZoom = 1f
+                    var pinchCommitted = false
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressedChanges = event.changes.filter { it.pressed }
+                            if (pressedChanges.isEmpty()) {
+                                if (activeMode == ActiveStageGesture.None && !movedBeyondSlop) {
+                                    val upChange = event.changes.firstOrNull()
+                                    if (upChange == null || !upChange.isConsumed) {
+                                        latestOnStageTap()
+                                    }
+                                } else if (
+                                    activeMode == ActiveStageGesture.Minimize &&
+                                    totalMinimizeDy >= minimizeThresholdPx
+                                ) {
+                                    latestOnMinimize()
                                 }
-                                GestureOverlayKind.Volume -> {
-                                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                                    val target = (accum * maxVol).toInt().coerceIn(0, maxVol)
+                                break
+                            }
+
+                            if (locked) {
+                                val primary = pressedChanges.first()
+                                if (
+                                    abs(primary.position.x - down.position.x) > touchSlop ||
+                                    abs(primary.position.y - down.position.y) > touchSlop
+                                ) {
+                                    movedBeyondSlop = true
+                                }
+                                continue
+                            }
+
+                            if (pressedChanges.size >= 2) {
+                                if (activeMode != ActiveStageGesture.Pinch) {
+                                    activeMode = ActiveStageGesture.Pinch
+                                    movedBeyondSlop = true
+                                    isDraggingOsd = false
+                                    pinchZoom = 1f
+                                    pinchCommitted = false
+                                }
+                                val zoomChange = event.calculateZoom()
+                                if (zoomChange != 1f) {
+                                    pinchZoom *= zoomChange
+                                    pressedChanges.forEach { it.consume() }
+                                    if (!pinchCommitted) {
+                                        if (pinchZoom >= 1.12f) {
+                                            pinchCommitted = true
+                                            latestOnPinchZoom(true)
+                                        } else if (pinchZoom <= 0.88f) {
+                                            pinchCommitted = true
+                                            latestOnPinchZoom(false)
+                                        }
+                                    }
+                                }
+                                continue
+                            }
+
+                            if (activeMode == ActiveStageGesture.Pinch) {
+                                continue
+                            }
+
+                            val change = pressedChanges.first()
+                            val dx = change.position.x - down.position.x
+                            val dy = change.position.y - down.position.y
+
+                            if (activeMode == ActiveStageGesture.None) {
+                                if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                                    movedBeyondSlop = true
+                                    if (inDeadzone || abs(dx) > abs(dy)) {
+                                        activeMode = ActiveStageGesture.Ignored
+                                    } else {
+                                        val width = currentSize.width.coerceAtLeast(1).toFloat()
+                                        val xRatio = down.position.x / width
+                                        activeMode = when {
+                                            xRatio <= 0.35f -> {
+                                                val act = context as? Activity
+                                                val curWin = act?.window?.attributes?.screenBrightness ?: -1f
+                                                accum = if (curWin >= 0f) {
+                                                    curWin.coerceIn(0.05f, 1.0f)
+                                                } else {
+                                                    readSystemBrightnessNormalized(context)
+                                                }
+                                                gestureOverlay = GestureOverlayKind.Brightness
+                                                gesturePercent = accum
+                                                isDraggingOsd = true
+                                                osdTriggerSeq += 1
+                                                ActiveStageGesture.Brightness
+                                            }
+                                            xRatio >= 0.65f -> {
+                                                val maxVol = audioManager
+                                                    .getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                                    .coerceAtLeast(1)
+                                                val curVol = audioManager
+                                                    .getStreamVolume(AudioManager.STREAM_MUSIC)
+                                                accum = (curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+                                                gestureOverlay = GestureOverlayKind.Volume
+                                                gesturePercent = accum
+                                                isDraggingOsd = true
+                                                osdTriggerSeq += 1
+                                                ActiveStageGesture.Volume
+                                            }
+                                            !landscape && dy > 0f -> {
+                                                ActiveStageGesture.Minimize
+                                            }
+                                            else -> ActiveStageGesture.Ignored
+                                        }
+                                    }
+                                }
+                            }
+
+                            when (activeMode) {
+                                ActiveStageGesture.Brightness -> {
+                                    val height = currentSize.height.coerceAtLeast(1).toFloat()
+                                    val dragY = change.position.y - change.previousPosition.y
+                                    val delta = -dragY / (height * 0.85f)
+                                    accum = (accum + delta).coerceIn(0.05f, 1.0f)
+                                    gesturePercent = accum
+                                    osdTriggerSeq += 1
+                                    val act = context as? Activity
+                                    if (act != null) {
+                                        val lp = act.window.attributes
+                                        lp.screenBrightness = accum
+                                        act.window.attributes = lp
+                                    }
+                                    change.consume()
+                                }
+                                ActiveStageGesture.Volume -> {
+                                    val height = currentSize.height.coerceAtLeast(1).toFloat()
+                                    val dragY = change.position.y - change.previousPosition.y
+                                    val delta = -dragY / (height * 0.85f)
+                                    accum = (accum + delta).coerceIn(0f, 1f)
+                                    val maxVol = audioManager
+                                        .getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                        .coerceAtLeast(1)
+                                    val target = (accum * maxVol).roundToInt().coerceIn(0, maxVol)
                                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                                    gesturePercent = target.toFloat() / maxVol.toFloat()
+                                    osdTriggerSeq += 1
+                                    change.consume()
                                 }
-                                null -> Unit
+                                ActiveStageGesture.Minimize -> {
+                                    totalMinimizeDy = dy.coerceAtLeast(0f)
+                                    change.consume()
+                                }
+                                ActiveStageGesture.None,
+                                ActiveStageGesture.Pinch,
+                                ActiveStageGesture.Ignored,
+                                -> Unit
                             }
-                        },
-                        onDragEnd = {
-                            activeKind = null
-                            gestureOverlay = null
-                        },
-                        onDragCancel = {
-                            activeKind = null
-                            gestureOverlay = null
-                        },
-                    )
-                } finally {
-                    gestureOverlay = null
+                        }
+                    } finally {
+                        if (isDraggingOsd) {
+                            isDraggingOsd = false
+                            osdTriggerSeq += 1
+                        }
+                    }
                 }
             },
     ) {
         val errorText = state.resolveError ?: state.playback.errorMessage
-        val isHudVisible = showHud && errorText == null
+        val isHudVisible = !isLocked && showHud && errorText == null
         val startedAtEpochMs = remember(state.startedAt) { parseStartedAtEpochMs(state.startedAt) }
         var uptimeText by remember(startedAtEpochMs) {
             mutableStateOf(formatLiveUptime(startedAtEpochMs))
@@ -513,7 +797,16 @@ private fun VideoStage(
                 }
             }
         } else {
-            Media3VideoSurface(playerEngine = playerEngine, modifier = Modifier.fillMaxSize())
+            val contentScale = when (aspectMode) {
+                VideoAspectRatioMode.Fit -> ContentScale.Fit
+                VideoAspectRatioMode.Fill -> ContentScale.Crop
+                VideoAspectRatioMode.Stretch -> ContentScale.FillBounds
+            }
+            Media3VideoSurface(
+                playerEngine = playerEngine,
+                contentScale = contentScale,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         if (errorText != null) {
@@ -556,8 +849,8 @@ private fun VideoStage(
             Row(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .background(NitroColors.HudScrim, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .background(NitroColors.HudSurface, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -568,13 +861,66 @@ private fun VideoStage(
                         Icons.AutoMirrored.Rounded.VolumeUp
                     },
                     contentDescription = null,
-                    tint = NitroColors.TextPrimary,
+                    tint = Color.White,
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = "${(gesturePercent * 100).toInt()}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NitroColors.TextPrimary,
+                    text = "${(gesturePercent * 100f).roundToInt()}%",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                )
+            }
+        } else if (aspectToastLabel != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .background(NitroColors.HudSurface, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = aspectToastLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                )
+            }
+        }
+
+        // Minimalist bottom-center Unlock pill when Screen Lock is active
+        AnimatedVisibility(
+            visible = isLocked && showUnlockPill,
+            enter = fadeIn(tween(NitroMotion.HudEnterMs, easing = NitroMotion.EaseOut)),
+            exit = fadeOut(tween(NitroMotion.HudExitMs, easing = NitroMotion.EaseOut)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 16.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(NitroColors.HudSurface)
+                    .border(0.5.dp, NitroColors.HairlineStrong, RoundedCornerShape(20.dp))
+                    .clickable(onClick = onUnlockScreen)
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Unlock",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         }
@@ -609,6 +955,14 @@ private fun VideoStage(
                             contentDescription = "Back",
                             tint = Color.White,
                             modifier = Modifier.size(if (isLandscape) 24.dp else 28.dp),
+                        )
+                    }
+                    IconButton(onClick = onLockScreen, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            imageVector = Icons.Outlined.LockOpen,
+                            contentDescription = "Lock screen",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     if (isLandscape) {
@@ -737,19 +1091,32 @@ private fun VideoStage(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(5.dp))
                                 .background(NitroColors.PillScrim)
+                                .clickable {
+                                    if (onReloadLiveEdge()) {
+                                        liveSyncSeq += 1
+                                    }
+                                }
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                         LiveDot(size = 6.dp)
                         Text(
-                            text = "LIVE",
-                            color = Color.White,
+                            text = liveSyncStatus ?: "LIVE",
+                            color = if (liveSyncStatus != null) NitroColors.TwitchPurpleActive else Color.White,
                             fontSize = 11.5.sp,
                             lineHeight = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                         )
+                        if (liveSyncStatus == null) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Catch up to live",
+                                tint = NitroColors.TextSecondary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
                         if (state.viewerCount > 0L) {
                             Text(
                                 text = "·",
@@ -803,6 +1170,20 @@ private fun VideoStage(
                             .clickable(onClick = onOpenQuality)
                             .padding(horizontal = 6.dp, vertical = 6.dp),
                     )
+                    if (isLandscape) {
+                        IconButton(onClick = onCycleAspectMode, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                imageVector = Icons.Outlined.AspectRatio,
+                                contentDescription = "Aspect ratio (${aspectMode.label})",
+                                tint = if (aspectMode != VideoAspectRatioMode.Fit) {
+                                    NitroColors.TwitchPurpleActive
+                                } else {
+                                    Color.White
+                                },
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+                    }
                     IconButton(onClick = onToggleMute, modifier = Modifier.size(40.dp)) {
                         Icon(
                             imageVector = if (state.playback.isMuted) {
@@ -967,6 +1348,17 @@ private fun QualityBottomSheet(
             }
         }
     }
+}
+
+private fun readSystemBrightnessNormalized(context: Context): Float {
+    return runCatching {
+        val raw = Settings.System.getInt(
+            context.contentResolver,
+            Settings.System.SCREEN_BRIGHTNESS,
+            128,
+        )
+        (raw / 255f).coerceIn(0.05f, 1.0f)
+    }.getOrDefault(0.5f)
 }
 
 private fun shareStreamLink(context: Context, channelLogin: String) {

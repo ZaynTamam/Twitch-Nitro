@@ -1,0 +1,98 @@
+package com.twitchnitro.app.data
+
+import android.content.Context
+import androidx.compose.runtime.Immutable
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.appSettingsDataStore by preferencesDataStore(name = "nitro_app_settings")
+
+enum class StartTab(val label: String) {
+    HOME_LIVE("Live"),
+    HOME_FOLLOWING("Following"),
+    BROWSE("Browse");
+
+    companion object {
+        fun fromStored(raw: String?): StartTab =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: HOME_LIVE
+    }
+}
+
+enum class DefaultQualityPref(
+    val label: String,
+    val targetHeight: Int?,
+) {
+    AUTO("Auto", null),
+    P1080("1080p", 1080),
+    P720("720p", 720),
+    P480("480p", 480),
+    P360("360p", 360),
+    AUDIO_ONLY("Audio only", null);
+
+    companion object {
+        fun fromStored(raw: String?): DefaultQualityPref =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: AUTO
+    }
+}
+
+@Immutable
+data class AppSettings(
+    val amoledBlack: Boolean = false,
+    val startTab: StartTab = StartTab.HOME_LIVE,
+    val defaultWifiQuality: DefaultQualityPref = DefaultQualityPref.AUTO,
+    val defaultCellularQuality: DefaultQualityPref = DefaultQualityPref.AUTO,
+)
+
+/**
+ * Non-sensitive Jetpack DataStore for app-level preferences
+ * (separate from SecureTokenStore, LocalFollowStore, and ChatSettingsStore).
+ */
+class AppSettingsStore(private val context: Context) {
+
+    val settingsFlow: Flow<AppSettings> = context.appSettingsDataStore.data.map { prefs ->
+        AppSettings(
+            amoledBlack = prefs[KEY_AMOLED_BLACK] ?: false,
+            startTab = StartTab.fromStored(prefs[KEY_START_TAB]),
+            defaultWifiQuality = DefaultQualityPref.fromStored(prefs[KEY_DEFAULT_WIFI_QUALITY]),
+            defaultCellularQuality = DefaultQualityPref.fromStored(prefs[KEY_DEFAULT_CELLULAR_QUALITY]),
+        )
+    }
+
+    suspend fun loadInitial(): AppSettings = settingsFlow.first()
+
+    suspend fun setAmoledBlack(enabled: Boolean) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_AMOLED_BLACK] = enabled
+        }
+    }
+
+    suspend fun setStartTab(tab: StartTab) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_START_TAB] = tab.name
+        }
+    }
+
+    suspend fun setDefaultWifiQuality(pref: DefaultQualityPref) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_DEFAULT_WIFI_QUALITY] = pref.name
+        }
+    }
+
+    suspend fun setDefaultCellularQuality(pref: DefaultQualityPref) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_DEFAULT_CELLULAR_QUALITY] = pref.name
+        }
+    }
+
+    companion object {
+        private val KEY_AMOLED_BLACK = booleanPreferencesKey("amoled_black")
+        private val KEY_START_TAB = stringPreferencesKey("start_tab")
+        private val KEY_DEFAULT_WIFI_QUALITY = stringPreferencesKey("default_wifi_quality")
+        private val KEY_DEFAULT_CELLULAR_QUALITY = stringPreferencesKey("default_cellular_quality")
+    }
+}

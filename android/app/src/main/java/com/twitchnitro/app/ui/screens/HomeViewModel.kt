@@ -5,8 +5,10 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.twitchnitro.app.data.DefaultQualityPref
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.SavedFavoriteChannel
+import com.twitchnitro.app.data.StartTab
 import com.twitchnitro.app.data.StoredCredentials
 import com.twitchnitro.app.data.suspendRunCatching
 import kotlinx.coroutines.Job
@@ -128,6 +130,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
     private var categoriesJob: Job? = null
     private var categoryStreamsJob: Job? = null
     private var browseLiveJob: Job? = null
+    private var userSelectedFeedTab: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -178,7 +181,46 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                 }
             }
         }
-        refreshFeed(isPullToRefresh = false)
+        viewModelScope.launch {
+            val initialSettings = suspendRunCatching { repo.loadInitialAppSettings() }
+                .getOrDefault(repo.appSettings.value)
+            if (!userSelectedFeedTab && _uiState.value.credentials == null) {
+                when (initialSettings.startTab) {
+                    StartTab.HOME_FOLLOWING -> {
+                        _uiState.update { it.copy(activeTab = FeedTab.Following) }
+                    }
+                    StartTab.BROWSE -> {
+                        ensureCategoriesLoaded()
+                    }
+                    StartTab.HOME_LIVE -> Unit
+                }
+            }
+            refreshFeed(isPullToRefresh = false)
+        }
+    }
+
+    fun setAmoledBlack(enabled: Boolean) {
+        viewModelScope.launch {
+            suspendRunCatching { repo.setAmoledBlack(enabled) }
+        }
+    }
+
+    fun setStartTab(tab: StartTab) {
+        viewModelScope.launch {
+            suspendRunCatching { repo.setStartTab(tab) }
+        }
+    }
+
+    fun setDefaultWifiQuality(pref: DefaultQualityPref) {
+        viewModelScope.launch {
+            suspendRunCatching { repo.setDefaultWifiQuality(pref) }
+        }
+    }
+
+    fun setDefaultCellularQuality(pref: DefaultQualityPref) {
+        viewModelScope.launch {
+            suspendRunCatching { repo.setDefaultCellularQuality(pref) }
+        }
     }
 
     fun toggleLocalFollow(
@@ -204,6 +246,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
     }
 
     fun selectTab(tab: FeedTab) {
+        userSelectedFeedTab = true
         if (_uiState.value.activeTab == tab) return
         _uiState.update {
             it.copy(

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -33,13 +35,18 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,9 +61,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.twitchnitro.app.data.AppSettings
+import com.twitchnitro.app.data.DefaultQualityPref
 import com.twitchnitro.app.data.NitroRepository
+import com.twitchnitro.app.data.StartTab
 import com.twitchnitro.app.ui.components.ChannelAvatar
 import com.twitchnitro.app.ui.theme.NitroColors
 import kotlinx.coroutines.delay
@@ -70,6 +82,11 @@ import kotlinx.coroutines.delay
 @Composable
 fun ProfileScreen(
     state: HomeUiState,
+    appSettings: AppSettings = AppSettings(),
+    onSetAmoledBlack: (Boolean) -> Unit = {},
+    onSetStartTab: (StartTab) -> Unit = {},
+    onSetDefaultWifiQuality: (DefaultQualityPref) -> Unit = {},
+    onSetDefaultCellularQuality: (DefaultQualityPref) -> Unit = {},
     onClientIdChange: (String) -> Unit,
     onStartPkceSignIn: () -> Unit,
     onAuthorizeUrlLaunched: () -> Unit,
@@ -83,6 +100,7 @@ fun ProfileScreen(
 
     var developerExpanded by rememberSaveable { mutableStateOf(false) }
     var copiedFeedback by remember { mutableStateOf(false) }
+    var showAppSettingsSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(copiedFeedback) {
         if (copiedFeedback) {
@@ -117,14 +135,38 @@ fun ProfileScreen(
                     .fillMaxWidth()
                     .background(NitroColors.TwitchPurplePrimary)
                     .statusBarsPadding()
-                    .height(84.dp),
+                    .height(96.dp),
             )
+
+            IconButton(
+                onClick = { showAppSettingsSheet = true },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = 10.dp, top = 6.dp)
+                    .size(44.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x40000000)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = "App Settings",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
 
             Box(
                 modifier = Modifier
                     .padding(start = 16.dp)
                     .statusBarsPadding()
-                    .padding(top = 48.dp)
+                    .padding(top = 56.dp)
                     .size(80.dp)
                     .clip(CircleShape)
                     .background(NitroColors.Background),
@@ -418,5 +460,229 @@ fun ProfileScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+
+    if (showAppSettingsSheet) {
+        AppSettingsBottomSheet(
+            settings = appSettings,
+            onSetAmoledBlack = onSetAmoledBlack,
+            onSetStartTab = onSetStartTab,
+            onSetDefaultWifiQuality = onSetDefaultWifiQuality,
+            onSetDefaultCellularQuality = onSetDefaultCellularQuality,
+            onDismiss = { showAppSettingsSheet = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AppSettingsBottomSheet(
+    settings: AppSettings,
+    onSetAmoledBlack: (Boolean) -> Unit,
+    onSetStartTab: (StartTab) -> Unit,
+    onSetDefaultWifiQuality: (DefaultQualityPref) -> Unit,
+    onSetDefaultCellularQuality: (DefaultQualityPref) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = NitroColors.Surface,
+        contentColor = NitroColors.TextPrimary,
+        scrimColor = NitroColors.CanvasBlack.copy(alpha = 0.72f),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp),
+        ) {
+            Text(
+                text = "App Settings",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = NitroColors.TextPrimary,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+
+            // Group 1: Appearance
+            SettingsSectionLabel("Appearance")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSetAmoledBlack(!settings.amoledBlack) }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "AMOLED Pure Black",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = NitroColors.TextPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Use true #000000 background on OLED displays",
+                        fontSize = 12.sp,
+                        color = NitroColors.TextSecondary,
+                    )
+                }
+                Switch(
+                    checked = settings.amoledBlack,
+                    onCheckedChange = onSetAmoledBlack,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = NitroColors.TwitchPurplePrimary,
+                        uncheckedThumbColor = NitroColors.TextSecondary,
+                        uncheckedTrackColor = NitroColors.ChipSurface,
+                        uncheckedBorderColor = NitroColors.HairlineStrong,
+                    ),
+                )
+            }
+
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = NitroColors.Hairline,
+                modifier = Modifier.padding(vertical = 6.dp),
+            )
+
+            // Group 2: Navigation
+            SettingsSectionLabel("Navigation")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "Start tab",
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = NitroColors.TextPrimary,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Default landing screen on app launch",
+                    fontSize = 12.sp,
+                    color = NitroColors.TextSecondary,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StartTab.entries.forEach { tab ->
+                        SettingsOptionChip(
+                            label = tab.label,
+                            selected = settings.startTab == tab,
+                            onClick = { onSetStartTab(tab) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = NitroColors.Hairline,
+                modifier = Modifier.padding(vertical = 6.dp),
+            )
+
+            // Group 3: Playback
+            SettingsSectionLabel("Playback")
+            QualityPreferenceGrid(
+                title = "Default quality on Wi-Fi",
+                selected = settings.defaultWifiQuality,
+                onSelect = onSetDefaultWifiQuality,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            QualityPreferenceGrid(
+                title = "Default quality on Cellular",
+                selected = settings.defaultCellularQuality,
+                onSelect = onSetDefaultCellularQuality,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionLabel(title: String) {
+    Text(
+        text = title,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = NitroColors.TwitchPurpleActive,
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun QualityPreferenceGrid(
+    title: String,
+    selected: DefaultQualityPref,
+    onSelect: (DefaultQualityPref) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = title,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = NitroColors.TextPrimary,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        val rows = DefaultQualityPref.entries.chunked(3)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            rows.forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    rowItems.forEach { pref ->
+                        SettingsOptionChip(
+                            label = pref.label,
+                            selected = selected == pref,
+                            onClick = { onSelect(pref) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsOptionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) NitroColors.TwitchPurplePrimary else NitroColors.ChipSurface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) Color.White else NitroColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
     }
 }
