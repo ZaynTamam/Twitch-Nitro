@@ -44,7 +44,10 @@ import androidx.media3.session.SessionToken
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
+import com.twitchnitro.app.data.AppSettings
 import com.twitchnitro.app.data.NitroRepository
+import com.twitchnitro.app.data.StartTab
+import com.twitchnitro.app.data.suspendRunCatching
 import com.twitchnitro.app.player.PlaybackService
 import com.twitchnitro.app.player.PlayerEngineRegistry
 import com.twitchnitro.app.player.VideoPlayerEngine
@@ -101,9 +104,11 @@ class MainActivity : ComponentActivity() {
         handleAuthIntent(intent)
 
         setContent {
-            NitroTheme {
+            val appSettings by repo.appSettings.collectAsStateWithLifecycle()
+            NitroTheme(amoledBlack = appSettings.amoledBlack) {
                 TwitchNitroRoot(
                     repo = repo,
+                    appSettings = appSettings,
                     playerEngine = playerEngine,
                     isInPipMode = isInPipState,
                     pendingAuthCallbackUri = pendingAuthCallbackUri,
@@ -252,6 +257,7 @@ internal fun pushPlayerRoute(backStack: MutableList<NitroRoute>, route: NitroRou
 @Composable
 private fun TwitchNitroRoot(
     repo: NitroRepository,
+    appSettings: AppSettings,
     playerEngine: VideoPlayerEngine,
     isInPipMode: Boolean,
     pendingAuthCallbackUri: Uri?,
@@ -266,10 +272,23 @@ private fun TwitchNitroRoot(
     val backStack = remember { mutableStateListOf<NitroRoute>(NitroRoute.Home) }
     var lastPlayedRoute by remember { mutableStateOf<NitroRoute.Player?>(null) }
     var selectedNavTab by rememberSaveable { mutableStateOf(MainNavTab.Home) }
+    var coldStartNavApplied by rememberSaveable { mutableStateOf(false) }
 
     val homeVm: HomeViewModel = viewModel(factory = remember(repo) { HomeViewModel.Factory(repo) })
     val homeState by homeVm.uiState.collectAsStateWithLifecycle()
     val playbackState by playerEngine.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        if (!coldStartNavApplied) {
+            coldStartNavApplied = true
+            val initialSettings = suspendRunCatching { repo.loadInitialAppSettings() }
+                .getOrDefault(repo.appSettings.value)
+            if (initialSettings.startTab == StartTab.BROWSE) {
+                selectedNavTab = MainNavTab.Browse
+                homeVm.ensureCategoriesLoaded()
+            }
+        }
+    }
 
     LaunchedEffect(playbackState.hasActiveMedia) {
         if (playbackState.hasActiveMedia) {
@@ -361,6 +380,11 @@ private fun TwitchNitroRoot(
 
                             MainNavTab.Profile -> ProfileScreen(
                                 state = homeState,
+                                appSettings = appSettings,
+                                onSetAmoledBlack = homeVm::setAmoledBlack,
+                                onSetStartTab = homeVm::setStartTab,
+                                onSetDefaultWifiQuality = homeVm::setDefaultWifiQuality,
+                                onSetDefaultCellularQuality = homeVm::setDefaultCellularQuality,
                                 onClientIdChange = homeVm::updateClientIdInput,
                                 onStartPkceSignIn = homeVm::startPkceSignIn,
                                 onAuthorizeUrlLaunched = homeVm::onAuthorizeUrlLaunched,
@@ -493,6 +517,7 @@ private fun TwitchNitroRoot(
                         }
                     },
                     onRetryStream = playerVm::resolveAndPlay,
+                    onReloadLiveEdge = playerVm::reloadLiveEdge,
                     onSelectQuality = playerVm::selectQuality,
                     onTogglePlayPause = playerVm::togglePlayPause,
                     onToggleMute = playerVm::toggleMute,

@@ -10,6 +10,7 @@ data class QualityOption(
     val label: String,
     val url: String,
     val isAudioOnly: Boolean = false,
+    val height: Int = 0,
 )
 
 @Immutable
@@ -57,6 +58,7 @@ interface VideoPlayerEngine {
     )
 
     fun selectQuality(option: QualityOption)
+    fun reloadLiveEdge(): Boolean
     fun play()
     fun pause()
     fun togglePlayPause()

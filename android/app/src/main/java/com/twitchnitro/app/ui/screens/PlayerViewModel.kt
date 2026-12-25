@@ -11,6 +11,7 @@ import com.twitchnitro.app.data.suspendRunCatching
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.player.VideoPlayerEngine
+import com.twitchnitro.app.player.selectDefaultQuality
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.Locale
@@ -227,11 +228,20 @@ class PlayerViewModel(
                                         label = formatQualityLabel(variant.name, variant.isAudioOnly),
                                         url = variant.url,
                                         isAudioOnly = variant.isAudioOnly,
+                                        height = variant.height.toInt(),
                                     ),
                                 )
                             }
                         }
                         if (!isActive || resolveJob !== currentJob) return@fold
+                        val appSettings = repo.appSettings.value
+                        val preferredQuality = if (repo.isOnCellularNetwork()) {
+                            appSettings.defaultCellularQuality
+                        } else {
+                            appSettings.defaultWifiQuality
+                        }
+                        val initialQuality = selectDefaultQuality(options, preferredQuality)
+                            ?: options.firstOrNull()
                         _uiState.update {
                             it.copy(
                                 isResolvingStream = false,
@@ -243,7 +253,7 @@ class PlayerViewModel(
                             channelLogin = channelLogin,
                             title = _uiState.value.title,
                             masterPlaylistUrl = resolved.masterPlaylistUrl,
-                            initialQuality = options.firstOrNull(),
+                            initialQuality = initialQuality,
                             availableQualities = options,
                             displayName = _uiState.value.displayName,
                             broadcasterId = broadcasterId,
@@ -400,6 +410,8 @@ class PlayerViewModel(
     fun selectQuality(option: QualityOption) {
         playerEngine.selectQuality(option)
     }
+
+    fun reloadLiveEdge(): Boolean = playerEngine.reloadLiveEdge()
 
     fun togglePlayPause() = playerEngine.togglePlayPause()
 

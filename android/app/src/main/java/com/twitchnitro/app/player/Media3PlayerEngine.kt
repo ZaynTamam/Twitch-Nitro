@@ -42,6 +42,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
     private var currentChannelLogin = ""
     private var currentTitle = ""
     private var currentMasterUrl = ""
+    private var currentSelectedUrl = ""
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -126,6 +127,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
 
         val targetUrl = initialQuality?.url ?: masterPlaylistUrl
         val targetId = initialQuality?.id ?: PlayerPlaybackState.AUTO_QUALITY_ID
+        currentSelectedUrl = targetUrl
 
         _state.update {
             it.copy(
@@ -153,6 +155,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
             option.url
         }
         if (url.isBlank()) return
+        currentSelectedUrl = url
         _state.update {
             it.copy(
                 activeQualityId = option.id,
@@ -162,6 +165,19 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
             )
         }
         prepareHls(url, currentChannelLogin, currentTitle)
+    }
+
+    override fun reloadLiveEdge(): Boolean {
+        val url = currentSelectedUrl.ifBlank { currentMasterUrl }
+        if (currentChannelLogin.isBlank() || url.isBlank()) return false
+        _state.update {
+            it.copy(
+                isBuffering = true,
+                errorMessage = null,
+            )
+        }
+        prepareHls(url, currentChannelLogin, currentTitle)
+        return true
     }
 
     private fun prepareHls(url: String, channelLogin: String, title: String) {
@@ -243,6 +259,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
         currentChannelLogin = ""
         currentTitle = ""
         currentMasterUrl = ""
+        currentSelectedUrl = ""
         _state.update {
             it.copy(
                 playerGeneration = it.playerGeneration + 1,
@@ -267,6 +284,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
         currentChannelLogin = ""
         currentTitle = ""
         currentMasterUrl = ""
+        currentSelectedUrl = ""
         _state.update {
             it.copy(
                 hasActiveMedia = false,

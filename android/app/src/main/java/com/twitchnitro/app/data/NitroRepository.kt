@@ -2,6 +2,8 @@ package com.twitchnitro.app.data
 
 import android.content.Context
 import com.twitchnitro.app.BuildConfig
+import com.twitchnitro.app.player.isOnCellularNetwork
+import com.twitchnitro.app.ui.theme.NitroColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,10 +25,12 @@ import uniffi.twitch_ffi.NitroClient
 import uniffi.twitch_ffi.pingCore
 
 class NitroRepository(context: Context) {
+    private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val tokenStore = SecureTokenStore(context.applicationContext)
-    private val localFollowStore = LocalFollowStore(context.applicationContext)
-    private val chatSettingsStore = ChatSettingsStore(context.applicationContext)
+    private val tokenStore = SecureTokenStore(appContext)
+    private val localFollowStore = LocalFollowStore(appContext)
+    private val chatSettingsStore = ChatSettingsStore(appContext)
+    private val appSettingsStore = AppSettingsStore(appContext)
     private val client: NitroClient by lazy { NitroClient() }
 
     private val _credentials = MutableStateFlow<StoredCredentials?>(null)
@@ -37,6 +41,9 @@ class NitroRepository(context: Context) {
 
     private val _chatSettings = MutableStateFlow(ChatSettings())
     val chatSettings: StateFlow<ChatSettings> = _chatSettings.asStateFlow()
+
+    private val _appSettings = MutableStateFlow(AppSettings())
+    val appSettings: StateFlow<AppSettings> = _appSettings.asStateFlow()
 
     @Volatile
     private var pendingPkce: PendingPkceState? = null
@@ -55,6 +62,12 @@ class NitroRepository(context: Context) {
         scope.launch {
             chatSettingsStore.settingsFlow.collect { settings ->
                 _chatSettings.value = settings
+            }
+        }
+        scope.launch {
+            appSettingsStore.settingsFlow.collect { settings ->
+                _appSettings.value = settings
+                NitroColors.setAmoled(settings.amoledBlack)
             }
         }
     }
@@ -164,6 +177,36 @@ class NitroRepository(context: Context) {
         _chatSettings.value = _chatSettings.value.copy(animateEmotes = animate)
         chatSettingsStore.setAnimateEmotes(animate)
     }
+
+    suspend fun loadInitialAppSettings(): AppSettings = withContext(Dispatchers.IO) {
+        val loaded = appSettingsStore.loadInitial()
+        _appSettings.value = loaded
+        NitroColors.setAmoled(loaded.amoledBlack)
+        loaded
+    }
+
+    suspend fun setAmoledBlack(enabled: Boolean) = withContext(Dispatchers.IO) {
+        _appSettings.value = _appSettings.value.copy(amoledBlack = enabled)
+        NitroColors.setAmoled(enabled)
+        appSettingsStore.setAmoledBlack(enabled)
+    }
+
+    suspend fun setStartTab(tab: StartTab) = withContext(Dispatchers.IO) {
+        _appSettings.value = _appSettings.value.copy(startTab = tab)
+        appSettingsStore.setStartTab(tab)
+    }
+
+    suspend fun setDefaultWifiQuality(pref: DefaultQualityPref) = withContext(Dispatchers.IO) {
+        _appSettings.value = _appSettings.value.copy(defaultWifiQuality = pref)
+        appSettingsStore.setDefaultWifiQuality(pref)
+    }
+
+    suspend fun setDefaultCellularQuality(pref: DefaultQualityPref) = withContext(Dispatchers.IO) {
+        _appSettings.value = _appSettings.value.copy(defaultCellularQuality = pref)
+        appSettingsStore.setDefaultCellularQuality(pref)
+    }
+
+    fun isOnCellularNetwork(): Boolean = isOnCellularNetwork(appContext)
 
     suspend fun fetchPublicTopStreams(
         limit: UInt = 30u,

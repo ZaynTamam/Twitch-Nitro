@@ -5,6 +5,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -17,15 +20,34 @@ import androidx.compose.ui.unit.sp
  * screenshots on Android 16 (tmp-qa/twitch-ref/). Flat colors only; no neon glows.
  */
 object NitroColors {
+    private val amoledState = mutableStateOf(false)
+
+    val isAmoled: Boolean
+        get() = amoledState.value
+
+    fun setAmoled(enabled: Boolean) {
+        if (amoledState.value != enabled) {
+            amoledState.value = enabled
+        }
+    }
+
     val CanvasBlack = Color(0xFF000000)
-    val Background = Color(0xFF0E0E10)
-    val Surface = Color(0xFF18181B)
-    val SurfaceElevated = Color(0xFF1F1F23)
-    val ChipSurface = Color(0xFF242429)
-    val InputSurface = Color(0xFF26262C)
-    val SearchSurface = Color(0xFF34343A)
-    val Hairline = Color(0xFF26262C)
-    val HairlineStrong = Color(0xFF3B3B43)
+    val Background: Color
+        get() = if (amoledState.value) Color(0xFF000000) else Color(0xFF0E0E10)
+    val Surface: Color
+        get() = if (amoledState.value) Color(0xFF0F0F12) else Color(0xFF18181B)
+    val SurfaceElevated: Color
+        get() = if (amoledState.value) Color(0xFF16161A) else Color(0xFF1F1F23)
+    val ChipSurface: Color
+        get() = if (amoledState.value) Color(0xFF16161A) else Color(0xFF242429)
+    val InputSurface: Color
+        get() = if (amoledState.value) Color(0xFF16161A) else Color(0xFF26262C)
+    val SearchSurface: Color
+        get() = if (amoledState.value) Color(0xFF1E1E24) else Color(0xFF34343A)
+    val Hairline: Color
+        get() = if (amoledState.value) Color(0xFF1F1F24) else Color(0xFF26262C)
+    val HairlineStrong: Color
+        get() = if (amoledState.value) Color(0xFF32323A) else Color(0xFF3B3B43)
 
     val TextPrimary = Color(0xFFEFEFF1)
     val TextSecondary = Color(0xFFADADB8)
@@ -68,19 +90,19 @@ object NitroMotion {
     const val SheetMs = 240
 }
 
-private val NitroColorScheme = darkColorScheme(
+private fun buildNitroColorScheme(amoledBlack: Boolean) = darkColorScheme(
     primary = NitroColors.TwitchPurplePrimary,
     onPrimary = Color(0xFFFFFFFF),
     secondary = NitroColors.TwitchPurpleActive,
-    onSecondary = NitroColors.Background,
-    background = NitroColors.Background,
+    onSecondary = if (amoledBlack) Color(0xFF000000) else Color(0xFF0E0E10),
+    background = if (amoledBlack) Color(0xFF000000) else Color(0xFF0E0E10),
     onBackground = NitroColors.TextPrimary,
-    surface = NitroColors.Surface,
+    surface = if (amoledBlack) Color(0xFF0F0F12) else Color(0xFF18181B),
     onSurface = NitroColors.TextPrimary,
-    surfaceVariant = NitroColors.SurfaceElevated,
+    surfaceVariant = if (amoledBlack) Color(0xFF16161A) else Color(0xFF1F1F23),
     onSurfaceVariant = NitroColors.TextSecondary,
-    outline = NitroColors.Hairline,
-    outlineVariant = NitroColors.Hairline,
+    outline = if (amoledBlack) Color(0xFF1F1F24) else Color(0xFF26262C),
+    outlineVariant = if (amoledBlack) Color(0xFF1F1F24) else Color(0xFF26262C),
     error = NitroColors.LiveRed,
     onError = Color(0xFFFFFFFF),
 )
@@ -132,9 +154,16 @@ private val NitroTypography = Typography(
 )
 
 @Composable
-fun NitroTheme(content: @Composable () -> Unit) {
+fun NitroTheme(
+    amoledBlack: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    SideEffect {
+        NitroColors.setAmoled(amoledBlack)
+    }
+    val colorScheme = remember(amoledBlack) { buildNitroColorScheme(amoledBlack) }
     MaterialTheme(
-        colorScheme = NitroColorScheme,
+        colorScheme = colorScheme,
         typography = NitroTypography,
         content = content,
     )

@@ -1,8 +1,11 @@
 package com.twitchnitro.app
 
+import com.twitchnitro.app.data.AppSettings
+import com.twitchnitro.app.data.DefaultQualityPref
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.PendingPkceState
 import com.twitchnitro.app.data.SavedFavoriteChannel
+import com.twitchnitro.app.data.StartTab
 import com.twitchnitro.app.data.decodeLocalFollows
 import com.twitchnitro.app.data.decodePendingPkce
 import com.twitchnitro.app.data.encodeLocalFollows
@@ -11,8 +14,10 @@ import com.twitchnitro.app.data.toggleLocalFollowList
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.player.SleepTimerController
+import com.twitchnitro.app.player.VideoAspectRatioMode
 import com.twitchnitro.app.player.formatSleepTimerBadgeMinutes
 import com.twitchnitro.app.player.formatSleepTimerCountdown
+import com.twitchnitro.app.player.selectDefaultQuality
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatChatTimestamp
 import com.twitchnitro.app.ui.components.formatViewerCount
@@ -333,5 +338,57 @@ class ViewerCountFormatTest {
         assertEquals(1, expiredCount)
         assertNull(controller.deadlineElapsedMs.value)
         assertNull(controller.selectedPresetMinutes.value)
+    }
+
+    @Test
+    fun appSettingsHasExpectedDefaults() {
+        val defaults = AppSettings()
+        assertFalse(defaults.amoledBlack)
+        assertEquals(StartTab.HOME_LIVE, defaults.startTab)
+        assertEquals(DefaultQualityPref.AUTO, defaults.defaultWifiQuality)
+        assertEquals(DefaultQualityPref.AUTO, defaults.defaultCellularQuality)
+    }
+
+    @Test
+    fun videoAspectRatioModeCyclesFitFillStretchFit() {
+        assertEquals(VideoAspectRatioMode.Fill, VideoAspectRatioMode.Fit.next())
+        assertEquals(VideoAspectRatioMode.Stretch, VideoAspectRatioMode.Fill.next())
+        assertEquals(VideoAspectRatioMode.Fit, VideoAspectRatioMode.Stretch.next())
+    }
+
+    @Test
+    fun selectDefaultQualityCoversAutoAudioExactFallbackAndAllAboveTarget() {
+        val options = listOf(
+            QualityOption(PlayerPlaybackState.AUTO_QUALITY_ID, "Auto", "https://example.invalid/master.m3u8"),
+            QualityOption("v-0", "1080p60 (Source)", "https://example.invalid/1080.m3u8", height = 1080),
+            QualityOption("v-1", "720p60", "https://example.invalid/720p60.m3u8", height = 720),
+            QualityOption("v-2", "720p30", "https://example.invalid/720p30.m3u8", height = 720),
+            QualityOption("v-3", "480p", "https://example.invalid/480.m3u8", height = 480),
+            QualityOption("v-4", "Audio only", "https://example.invalid/audio.m3u8", isAudioOnly = true, height = 0),
+        )
+
+        // Empty list returns null
+        assertNull(selectDefaultQuality(emptyList(), DefaultQualityPref.P720))
+
+        // AUTO selects Auto
+        assertEquals("auto", selectDefaultQuality(options, DefaultQualityPref.AUTO)?.id)
+
+        // AUDIO_ONLY selects Audio only
+        assertEquals("v-4", selectDefaultQuality(options, DefaultQualityPref.AUDIO_ONLY)?.id)
+
+        // Exact match prefers first matching variant (720p60 over 720p30)
+        assertEquals("v-1", selectDefaultQuality(options, DefaultQualityPref.P720)?.id)
+        assertEquals("v-0", selectDefaultQuality(options, DefaultQualityPref.P1080)?.id)
+
+        // Fallback <= target when exact height is absent (e.g. target 720p when only 1080p & 480p exist)
+        val no720 = options.filterNot { it.height == 720 }
+        assertEquals("v-3", selectDefaultQuality(no720, DefaultQualityPref.P720)?.id)
+
+        // Fallback when ALL video qualities are above target (target 360p -> picks lowest video 480p, not audio)
+        assertEquals("v-3", selectDefaultQuality(options, DefaultQualityPref.P360)?.id)
+
+        // Fallback to Auto when no video qualities exist
+        val audioAndAuto = listOf(options.first(), options.last())
+        assertEquals("auto", selectDefaultQuality(audioAndAuto, DefaultQualityPref.P720)?.id)
     }
 }
