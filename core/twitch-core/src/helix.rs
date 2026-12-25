@@ -2,7 +2,8 @@ use crate::config::{TWITCH_GQL_URL as GQL_URL, TWITCH_HELIX_BASE as HELIX_BASE, 
 use crate::error::CoreError;
 use crate::models::{
     AuthUser, CategoryInfo, ChannelClip, ChannelPanel, ChannelProfile, ChannelScheduleSegment,
-    ChannelSearchItem, ChannelVideo, ClipPeriod, LiveChannel,
+    ChannelSearchItem, ChannelVideo, ClipPeriod, LiveChannel, SearchSuggestionItem,
+    SearchSuggestionKind, SearchSuggestions,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -1596,6 +1597,695 @@ fn parse_channel_schedule_payload(
     Ok(segments)
 }
 
+#[derive(Deserialize)]
+struct GqlAutocompleteResponse {
+    #[serde(default)]
+    data: Option<GqlAutocompleteData>,
+}
+
+#[derive(Deserialize)]
+struct GqlAutocompleteData {
+    #[serde(default, rename = "searchSuggestions")]
+    search_suggestions: Option<GqlSearchSuggestionsConn>,
+    #[serde(default, rename = "searchUsers")]
+    search_users: Option<GqlAutocompleteUsersConn>,
+    #[serde(default, rename = "searchCategories")]
+    search_categories: Option<GqlAutocompleteCategoriesConn>,
+}
+
+#[derive(Deserialize)]
+struct GqlSearchSuggestionsConn {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    edges: Vec<GqlSearchSuggestionEdge>,
+}
+
+#[derive(Deserialize)]
+struct GqlSearchSuggestionEdge {
+    #[serde(default)]
+    node: Option<GqlSearchSuggestionNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlSearchSuggestionNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    text: String,
+    #[serde(default)]
+    content: Option<GqlSearchSuggestionContent>,
+}
+
+#[derive(Deserialize)]
+struct GqlSearchSuggestionContent {
+    #[serde(
+        default,
+        rename = "__typename",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    typename: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    login: String,
+    #[serde(
+        default,
+        rename = "isLive",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    is_live: bool,
+    #[serde(
+        default,
+        rename = "isVerified",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    is_verified: bool,
+    #[serde(
+        default,
+        rename = "profileImageURL",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    profile_image_url: String,
+    #[serde(
+        default,
+        rename = "boxArtURL",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    box_art_url: String,
+    #[serde(default)]
+    user: Option<GqlAutocompleteUserNode>,
+    #[serde(default)]
+    game: Option<GqlAutocompleteCategoryNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlAutocompleteUsersConn {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    edges: Vec<GqlAutocompleteUserEdge>,
+}
+
+#[derive(Deserialize)]
+struct GqlAutocompleteUserEdge {
+    #[serde(default)]
+    node: Option<GqlAutocompleteUserNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlAutocompleteUserNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    login: String,
+    #[serde(
+        default,
+        rename = "displayName",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    display_name: String,
+    #[serde(
+        default,
+        rename = "profileImageURL",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    profile_image_url: String,
+    #[serde(default)]
+    roles: Option<GqlBroadcasterRoles>,
+    #[serde(default)]
+    followers: Option<GqlFollowersNode>,
+    #[serde(default)]
+    stream: Option<GqlAutocompleteStreamNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlAutocompleteStreamNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    title: String,
+    #[serde(
+        default,
+        rename = "viewersCount",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    viewers_count: u64,
+    #[serde(default)]
+    game: Option<GqlStreamGame>,
+}
+
+#[derive(Deserialize)]
+struct GqlAutocompleteCategoriesConn {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    edges: Vec<GqlAutocompleteCategoryEdge>,
+}
+
+#[derive(Deserialize)]
+struct GqlAutocompleteCategoryEdge {
+    #[serde(default)]
+    node: Option<GqlAutocompleteCategoryNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlAutocompleteCategoryNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    name: String,
+    #[serde(
+        default,
+        rename = "displayName",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    display_name: String,
+    #[serde(
+        default,
+        rename = "boxArtURL",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    box_art_url: String,
+    #[serde(
+        default,
+        rename = "viewersCount",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    viewers_count: u64,
+}
+
+fn map_user_to_suggestion(
+    user: &GqlAutocompleteUserNode,
+    fallback_image: &str,
+    fallback_verified: bool,
+    force_live: bool,
+) -> Option<SearchSuggestionItem> {
+    let login = user.login.trim().to_ascii_lowercase();
+    if login.is_empty() {
+        return None;
+    }
+    let display_name = if !user.display_name.trim().is_empty() {
+        user.display_name.trim().to_string()
+    } else {
+        login.clone()
+    };
+    let image_url = if !user.profile_image_url.trim().is_empty() {
+        user.profile_image_url.trim().to_string()
+    } else {
+        fallback_image.trim().to_string()
+    };
+    let is_partner = user
+        .roles
+        .as_ref()
+        .map(|r| r.is_partner)
+        .unwrap_or(fallback_verified)
+        || fallback_verified;
+    let follower_count = user.followers.as_ref().map(|f| f.total_count);
+    let is_live = force_live || user.stream.is_some();
+
+    if is_live {
+        let game_name = user
+            .stream
+            .as_ref()
+            .and_then(|s| s.game.as_ref())
+            .map(|g| g.display_name.trim().to_string())
+            .filter(|g| !g.is_empty());
+        let stream_title = user
+            .stream
+            .as_ref()
+            .map(|s| s.title.trim().to_string())
+            .filter(|t| !t.is_empty());
+        let viewer_count = user.stream.as_ref().map(|s| s.viewers_count);
+        Some(SearchSuggestionItem {
+            kind: SearchSuggestionKind::LiveChannel,
+            id: login.clone(),
+            title: display_name,
+            login: Some(login),
+            subtitle: game_name,
+            stream_title,
+            image_url,
+            is_partner,
+            viewer_count,
+            follower_count,
+        })
+    } else {
+        Some(SearchSuggestionItem {
+            kind: SearchSuggestionKind::OfflineChannel,
+            id: login.clone(),
+            title: display_name,
+            login: Some(login),
+            subtitle: None,
+            stream_title: None,
+            image_url,
+            is_partner,
+            viewer_count: None,
+            follower_count,
+        })
+    }
+}
+
+fn map_category_to_suggestion(
+    cat: &GqlAutocompleteCategoryNode,
+    fallback_id: &str,
+    fallback_name: &str,
+    fallback_box_art: &str,
+) -> Option<SearchSuggestionItem> {
+    let title = if !cat.display_name.trim().is_empty() {
+        cat.display_name.trim().to_string()
+    } else if !cat.name.trim().is_empty() {
+        cat.name.trim().to_string()
+    } else {
+        fallback_name.trim().to_string()
+    };
+    if title.is_empty() {
+        return None;
+    }
+    let id = if !cat.id.trim().is_empty() {
+        cat.id.trim().to_string()
+    } else if !fallback_id.trim().is_empty() {
+        fallback_id.trim().to_string()
+    } else {
+        title.to_ascii_lowercase()
+    };
+    let raw_art = if !cat.box_art_url.trim().is_empty() {
+        cat.box_art_url.trim()
+    } else {
+        fallback_box_art.trim()
+    };
+    Some(SearchSuggestionItem {
+        kind: SearchSuggestionKind::Category,
+        id,
+        title,
+        login: None,
+        subtitle: None,
+        stream_title: None,
+        image_url: format_thumbnail_url(raw_art, 144, 192),
+        is_partner: false,
+        viewer_count: Some(cat.viewers_count),
+        follower_count: None,
+    })
+}
+
+fn parse_search_suggestions_payload(
+    body: &str,
+    query: &str,
+    limit: usize,
+) -> Result<SearchSuggestions, CoreError> {
+    let parsed: GqlAutocompleteResponse = serde_json::from_str(body)?;
+    let Some(data) = parsed.data else {
+        return Ok(SearchSuggestions::default());
+    };
+
+    let mut users_by_login: std::collections::HashMap<String, GqlAutocompleteUserNode> =
+        std::collections::HashMap::new();
+    let mut ordered_users: Vec<GqlAutocompleteUserNode> = Vec::new();
+    if let Some(users_conn) = data.search_users {
+        for edge in users_conn.edges {
+            if let Some(node) = edge.node {
+                let key = node.login.trim().to_ascii_lowercase();
+                if !key.is_empty() && !users_by_login.contains_key(&key) {
+                    users_by_login.insert(
+                        key,
+                        GqlAutocompleteUserNode {
+                            id: node.id.clone(),
+                            login: node.login.clone(),
+                            display_name: node.display_name.clone(),
+                            profile_image_url: node.profile_image_url.clone(),
+                            roles: node.roles.as_ref().map(|r| GqlBroadcasterRoles {
+                                is_partner: r.is_partner,
+                            }),
+                            followers: node.followers.as_ref().map(|f| GqlFollowersNode {
+                                total_count: f.total_count,
+                            }),
+                            stream: node.stream.as_ref().map(|s| GqlAutocompleteStreamNode {
+                                title: s.title.clone(),
+                                viewers_count: s.viewers_count,
+                                game: s.game.as_ref().map(|g| GqlStreamGame {
+                                    display_name: g.display_name.clone(),
+                                }),
+                            }),
+                        },
+                    );
+                    ordered_users.push(node);
+                }
+            }
+        }
+    }
+
+    let ordered_cats: Vec<GqlAutocompleteCategoryNode> = data
+        .search_categories
+        .map(|c| c.edges.into_iter().filter_map(|e| e.node).collect())
+        .unwrap_or_default();
+
+    let mut text_suggestions: Vec<String> = Vec::new();
+    let mut seen_texts: std::collections::HashSet<String> = std::collections::HashSet::new();
+    seen_texts.insert(query.trim().to_ascii_lowercase());
+
+    let mut items: Vec<SearchSuggestionItem> = Vec::with_capacity(limit);
+    let mut seen_channels: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_categories: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    if let Some(sugg_conn) = data.search_suggestions {
+        for edge in sugg_conn.edges {
+            let Some(node) = edge.node else {
+                continue;
+            };
+            let text_clean = node.text.trim().to_string();
+            match node.content {
+                Some(content) if content.typename == "SearchSuggestionChannel" => {
+                    if items.len() >= limit {
+                        continue;
+                    }
+                    let login = content
+                        .user
+                        .as_ref()
+                        .map(|u| u.login.trim().to_ascii_lowercase())
+                        .filter(|l| !l.is_empty())
+                        .unwrap_or_else(|| content.login.trim().to_ascii_lowercase());
+                    if login.is_empty() || !seen_channels.insert(login.clone()) {
+                        continue;
+                    }
+                    let item = if let Some(ref u) = content.user {
+                        map_user_to_suggestion(
+                            u,
+                            &content.profile_image_url,
+                            content.is_verified,
+                            content.is_live,
+                        )
+                    } else if let Some(u) = users_by_login.get(&login) {
+                        map_user_to_suggestion(
+                            u,
+                            &content.profile_image_url,
+                            content.is_verified,
+                            content.is_live,
+                        )
+                    } else {
+                        let title = if !text_clean.is_empty() {
+                            text_clean
+                        } else {
+                            login.clone()
+                        };
+                        Some(SearchSuggestionItem {
+                            kind: if content.is_live {
+                                SearchSuggestionKind::LiveChannel
+                            } else {
+                                SearchSuggestionKind::OfflineChannel
+                            },
+                            id: login.clone(),
+                            title,
+                            login: Some(login),
+                            subtitle: None,
+                            stream_title: None,
+                            image_url: content.profile_image_url,
+                            is_partner: content.is_verified,
+                            viewer_count: None,
+                            follower_count: None,
+                        })
+                    };
+                    if let Some(it) = item {
+                        items.push(it);
+                    }
+                }
+                Some(content) if content.typename == "SearchSuggestionCategory" => {
+                    if items.len() >= limit {
+                        continue;
+                    }
+                    let item = if let Some(ref g) = content.game {
+                        map_category_to_suggestion(g, &content.id, &text_clean, &content.box_art_url)
+                    } else if !text_clean.is_empty() {
+                        Some(SearchSuggestionItem {
+                            kind: SearchSuggestionKind::Category,
+                            id: if !content.id.trim().is_empty() {
+                                content.id.trim().to_string()
+                            } else {
+                                text_clean.to_ascii_lowercase()
+                            },
+                            title: text_clean,
+                            login: None,
+                            subtitle: None,
+                            stream_title: None,
+                            image_url: format_thumbnail_url(&content.box_art_url, 144, 192),
+                            is_partner: false,
+                            viewer_count: None,
+                            follower_count: None,
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(it) = item {
+                        let key = it.title.to_ascii_lowercase();
+                        if seen_categories.insert(key) {
+                            items.push(it);
+                        }
+                    }
+                }
+                _ => {
+                    if text_clean.is_empty() {
+                        continue;
+                    }
+                    let lower = text_clean.to_ascii_lowercase();
+                    // Enrich text suggestion when it matches a real channel from searchUsers
+                    if let Some(u) = users_by_login.get(&lower)
+                        && items.len() < limit
+                        && seen_channels.insert(lower.clone())
+                        && let Some(it) = map_user_to_suggestion(u, "", false, false)
+                    {
+                        items.push(it);
+                    }
+                    if text_suggestions.len() < 2 && seen_texts.insert(lower) {
+                        text_suggestions.push(text_clean);
+                    }
+                }
+            }
+        }
+    }
+
+    // Merge remaining live channels, categories, and offline channels up to `limit`
+    // (also serves 1-character queries like "h" where Twitch `searchSuggestions` returns empty).
+    for user in &ordered_users {
+        if items.len() >= limit {
+            break;
+        }
+        if user.stream.is_none() {
+            continue;
+        }
+        let login = user.login.trim().to_ascii_lowercase();
+        if !login.is_empty()
+            && seen_channels.insert(login)
+            && let Some(it) = map_user_to_suggestion(user, "", false, false)
+        {
+            items.push(it);
+        }
+    }
+
+    for cat in &ordered_cats {
+        if items.len() >= limit {
+            break;
+        }
+        if let Some(it) = map_category_to_suggestion(cat, "", "", "") {
+            let key = it.title.to_ascii_lowercase();
+            if seen_categories.insert(key) {
+                items.push(it);
+            }
+        }
+    }
+
+    for user in &ordered_users {
+        if items.len() >= limit {
+            break;
+        }
+        let login = user.login.trim().to_ascii_lowercase();
+        if !login.is_empty()
+            && seen_channels.insert(login)
+            && let Some(it) = map_user_to_suggestion(user, "", false, false)
+        {
+            items.push(it);
+        }
+    }
+
+    Ok(SearchSuggestions {
+        text_suggestions,
+        items,
+    })
+}
+
+/// Fetches public autocomplete search suggestions (text suggestions + live channels,
+/// categories, and offline channels) via unauthenticated Twitch GQL.
+pub async fn get_search_suggestions(
+    http: &reqwest::Client,
+    query: &str,
+    limit: u32,
+) -> Result<SearchSuggestions, CoreError> {
+    let cleaned = query.trim();
+    if cleaned.is_empty() {
+        return Ok(SearchSuggestions::default());
+    }
+    let max_items = limit.clamp(1, 20) as usize;
+
+    let fallback_gql = r#"
+        query SearchAutocompleteFallback($q: String!) {
+            searchUsers(userQuery: $q, first: 8) {
+                edges {
+                    node {
+                        id
+                        login
+                        displayName
+                        profileImageURL(width: 150)
+                        roles { isPartner }
+                        followers { totalCount }
+                        stream {
+                            title
+                            viewersCount
+                            game { displayName }
+                        }
+                    }
+                }
+            }
+            searchCategories(query: $q, first: 4) {
+                edges {
+                    node {
+                        id
+                        name
+                        displayName
+                        boxArtURL
+                        viewersCount
+                    }
+                }
+            }
+        }
+    "#;
+
+    // Twitch `searchSuggestions` returns empty data for 1-character queries (e.g. "h"),
+    // whereas `searchUsers` + `searchCategories` return rich results immediately.
+    if cleaned.chars().count() < 2 {
+        let resp = http
+            .post(GQL_URL)
+            .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+            .json(&json!({
+                "query": fallback_gql,
+                "variables": { "q": cleaned }
+            }))
+            .send()
+            .await?;
+        let status = resp.status();
+        let body = resp.text().await?;
+        if !status.is_success() {
+            return Err(CoreError::HttpStatus {
+                status: status.as_u16(),
+                message: body,
+            });
+        }
+        return parse_search_suggestions_payload(&body, cleaned, max_items);
+    }
+
+    let combined_gql = r#"
+        query SearchAutocomplete($q: String!) {
+            searchSuggestions(queryFragment: $q) {
+                edges {
+                    node {
+                        id
+                        text
+                        content {
+                            __typename
+                            ... on SearchSuggestionChannel {
+                                id
+                                login
+                                isLive
+                                isVerified
+                                profileImageURL(width: 150)
+                                user {
+                                    id
+                                    login
+                                    displayName
+                                    roles { isPartner }
+                                    followers { totalCount }
+                                    stream {
+                                        title
+                                        viewersCount
+                                        game { displayName }
+                                    }
+                                }
+                            }
+                            ... on SearchSuggestionCategory {
+                                id
+                                boxArtURL
+                                game {
+                                    id
+                                    name
+                                    displayName
+                                    viewersCount
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            searchUsers(userQuery: $q, first: 6) {
+                edges {
+                    node {
+                        id
+                        login
+                        displayName
+                        profileImageURL(width: 150)
+                        roles { isPartner }
+                        followers { totalCount }
+                        stream {
+                            title
+                            viewersCount
+                            game { displayName }
+                        }
+                    }
+                }
+            }
+            searchCategories(query: $q, first: 4) {
+                edges {
+                    node {
+                        id
+                        name
+                        displayName
+                        boxArtURL
+                        viewersCount
+                    }
+                }
+            }
+        }
+    "#;
+
+    let resp = http
+        .post(GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": combined_gql,
+            "variables": { "q": cleaned }
+        }))
+        .send()
+        .await?;
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: status.as_u16(),
+            message: body,
+        });
+    }
+
+    let parsed = parse_search_suggestions_payload(&body, cleaned, max_items)?;
+    if !parsed.items.is_empty() || !parsed.text_suggestions.is_empty() {
+        return Ok(parsed);
+    }
+
+    // Graceful fallback if `searchSuggestions` returned an empty envelope for a 2+ char edge case.
+    let fb_resp = http
+        .post(GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": fallback_gql,
+            "variables": { "q": cleaned }
+        }))
+        .send()
+        .await?;
+    let fb_status = fb_resp.status();
+    let fb_body = fb_resp.text().await?;
+    if !fb_status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: fb_status.as_u16(),
+            message: fb_body,
+        });
+    }
+    parse_search_suggestions_payload(&fb_body, cleaned, max_items)
+}
+
 pub async fn get_channel_profile(
     http: &reqwest::Client,
     login: &str,
@@ -2183,5 +2873,121 @@ mod tests {
         assert!(parse_channel_schedule_payload(empty_sched, 10)
             .expect("empty schedule ok")
             .is_empty());
+    }
+
+    #[test]
+    fn search_suggestions_parses_mixed_live_category_offline_and_text_payload() {
+        let payload = r##"{
+            "data": {
+                "searchSuggestions": {
+                    "edges": [
+                        {
+                            "node": {
+                                "text": "fps_shaka",
+                                "content": {
+                                    "__typename": "SearchSuggestionChannel",
+                                    "id": "49207184",
+                                    "login": "fps_shaka",
+                                    "isLive": true,
+                                    "isVerified": true,
+                                    "profileImageURL": "https://cdn.example/shaka.png",
+                                    "user": {
+                                        "id": "49207184",
+                                        "login": "fps_shaka",
+                                        "displayName": "fps_shaka",
+                                        "roles": { "isPartner": true },
+                                        "followers": { "totalCount": 1714252 },
+                                        "stream": {
+                                            "title": "#11",
+                                            "viewersCount": 26695,
+                                            "game": { "displayName": "Grand Theft Auto V" }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "text": "Deadlock",
+                                "content": {
+                                    "__typename": "SearchSuggestionCategory",
+                                    "id": "2132205352",
+                                    "boxArtURL": "https://cdn.example/deadlock-{width}x{height}.jpg",
+                                    "game": {
+                                        "id": "2132205352",
+                                        "name": "Deadlock",
+                                        "displayName": "Deadlock",
+                                        "viewersCount": 9324
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "text": "shroud",
+                                "content": null
+                            }
+                        }
+                    ]
+                },
+                "searchUsers": {
+                    "edges": [
+                        {
+                            "node": {
+                                "id": "37402112",
+                                "login": "shroud",
+                                "displayName": "shroud",
+                                "profileImageURL": "https://cdn.example/shroud.png",
+                                "roles": { "isPartner": true },
+                                "followers": { "totalCount": 11279157 },
+                                "stream": null
+                            }
+                        }
+                    ]
+                },
+                "searchCategories": {
+                    "edges": [
+                        {
+                            "node": {
+                                "id": "500188",
+                                "name": "Hunt: Showdown 1896",
+                                "displayName": "Hunt: Showdown 1896",
+                                "boxArtURL": "https://cdn.example/hunt-{width}x{height}.jpg",
+                                "viewersCount": 1693
+                            }
+                        }
+                    ]
+                }
+            }
+        }"##;
+
+        let parsed = parse_search_suggestions_payload(payload, "sh", 12).expect("valid payload");
+        assert_eq!(parsed.text_suggestions, vec!["shroud".to_string()]);
+        assert_eq!(parsed.items.len(), 4);
+        assert_eq!(parsed.items[0].kind, SearchSuggestionKind::LiveChannel);
+        assert_eq!(parsed.items[0].login.as_deref(), Some("fps_shaka"));
+        assert_eq!(parsed.items[0].viewer_count, Some(26695));
+        assert_eq!(parsed.items[0].subtitle.as_deref(), Some("Grand Theft Auto V"));
+        assert_eq!(parsed.items[0].stream_title.as_deref(), Some("#11"));
+        assert_eq!(parsed.items[1].kind, SearchSuggestionKind::Category);
+        assert_eq!(parsed.items[1].title, "Deadlock");
+        assert_eq!(parsed.items[1].viewer_count, Some(9324));
+        assert!(parsed.items[1].image_url.contains("144x192"));
+        assert_eq!(parsed.items[2].kind, SearchSuggestionKind::OfflineChannel);
+        assert_eq!(parsed.items[2].login.as_deref(), Some("shroud"));
+        assert_eq!(parsed.items[2].follower_count, Some(11279157));
+        assert!(parsed.items[2].is_partner);
+        assert_eq!(parsed.items[3].kind, SearchSuggestionKind::Category);
+        assert_eq!(parsed.items[3].title, "Hunt: Showdown 1896");
+    }
+
+    #[tokio::test]
+    async fn search_suggestions_empty_query_returns_empty_without_network() {
+        let http = crate::http::build_http_client().expect("http client");
+        let res = get_search_suggestions(&http, "   ", 12)
+            .await
+            .expect("empty query ok");
+        assert!(res.text_suggestions.is_empty());
+        assert!(res.items.is_empty());
     }
 }

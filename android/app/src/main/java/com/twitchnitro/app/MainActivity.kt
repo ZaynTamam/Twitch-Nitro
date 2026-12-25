@@ -496,11 +496,13 @@ private fun TwitchNitroRoot(
                 )
         }
     }
+    val isSearchScreenOpen = selectedNavTab == MainNavTab.Browse && homeState.isSearchActive
     val isPlayerOverlayActive = activePlayerSession != null || playbackState.activeChannelLogin.isNotBlank()
     val isFeedVisible = isAppForeground &&
         !isPlayerExpandedOrDragging &&
         activeChannelProfileLogin == null &&
         !homeState.loginFlow.isOpen &&
+        !isSearchScreenOpen &&
         (
             selectedNavTab == MainNavTab.Home ||
                 (
@@ -558,9 +560,11 @@ private fun TwitchNitroRoot(
             }
         }
     }
-    val isBottomChromeVisible = floatingBarScrollState.isVisible ||
-        selectedNavTab == MainNavTab.Profile ||
-        isPlayerExpandedOrDragging
+    val isBottomChromeVisible = !isSearchScreenOpen && (
+        floatingBarScrollState.isVisible ||
+            selectedNavTab == MainNavTab.Profile ||
+            isPlayerExpandedOrDragging
+        )
     val bottomChromeHiddenFraction by animateFloatAsState(
         targetValue = if (isBottomChromeVisible) 0f else 1f,
         animationSpec = NitroMotion.defaultSpatialSpec(reduceMotion),
@@ -573,6 +577,7 @@ private fun TwitchNitroRoot(
         homeState.activeTab,
         homeState.activeBrowseTab,
         homeState.selectedBrowseCategory,
+        homeState.isSearchActive,
         homeState.searchQuery.isNotEmpty(),
     ) {
         revealBottomChrome()
@@ -848,7 +853,13 @@ private fun TwitchNitroRoot(
                         homeVm.refreshSelectedBrowseCategory(isPullToRefresh = true)
                     },
                     onClearCategory = homeVm::clearBrowseCategory,
+                    onEnterSearchMode = homeVm::enterSearchMode,
+                    onExitSearchMode = homeVm::exitSearchMode,
                     onSearchQueryChange = homeVm::onSearchQueryChanged,
+                    onSubmitSearch = homeVm::submitSearch,
+                    onRecordRecentSearch = homeVm::recordRecentSearch,
+                    onRemoveRecentSearch = homeVm::removeRecentSearch,
+                    onClearRecentSearches = homeVm::clearRecentSearches,
                     onRefreshLiveChannels = {
                         homeVm.refreshBrowseLiveChannels(isPullToRefresh = true)
                     },
@@ -934,12 +945,16 @@ private fun TwitchNitroRoot(
                 onSelectTab = { tab ->
                     revealBottomChrome()
                     activeChannelProfileLogin = null
+                    if (tab != MainNavTab.Browse && homeState.isSearchActive) {
+                        homeVm.exitSearchMode()
+                    }
                     selectedNavTab = tab
                     if (tab == MainNavTab.Home) {
                         homeVm.ensureHomeFeedLoaded()
                     } else if (tab == MainNavTab.Browse) {
                         homeVm.ensureCategoriesLoaded()
                         if (homeState.activeBrowseTab == BrowseTab.LiveChannels &&
+                            !homeState.isSearchActive &&
                             homeState.searchQuery.isEmpty()
                         ) {
                             homeVm.ensureBrowseLiveLoaded()

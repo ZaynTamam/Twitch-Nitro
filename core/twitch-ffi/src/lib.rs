@@ -9,7 +9,7 @@ use twitch_core::models::{
     ChannelScheduleSegment, ChannelSearchItem, ChannelVideo, ChatBadge, ChatConnectionState,
     ChatEvent, ChatMessage, ChatRoomState, ChatSegment, ClipPeriod, ClipQuality,
     DeviceCodeChallenge, EmoteProvider, LiveChannel, PkceAuthRequest, ResolvedClip, ResolvedStream,
-    ResolvedVod, StreamVariant,
+    ResolvedVod, SearchSuggestionItem, SearchSuggestionKind, SearchSuggestions, StreamVariant,
 };
 use twitch_core::TwitchCore;
 
@@ -136,6 +136,33 @@ pub struct FfiChannelSearchItem {
     pub avatar_url: String,
     pub viewer_count: u64,
     pub is_partner: bool,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum FfiSearchSuggestionKind {
+    LiveChannel,
+    OfflineChannel,
+    Category,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiSearchSuggestionItem {
+    pub kind: FfiSearchSuggestionKind,
+    pub id: String,
+    pub title: String,
+    pub login: Option<String>,
+    pub subtitle: Option<String>,
+    pub stream_title: Option<String>,
+    pub image_url: String,
+    pub is_partner: bool,
+    pub viewer_count: Option<u64>,
+    pub follower_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiSearchSuggestions {
+    pub text_suggestions: Vec<String>,
+    pub items: Vec<FfiSearchSuggestionItem>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -532,6 +559,14 @@ impl NitroClient {
         Ok(list.into_iter().map(Into::into).collect())
     }
 
+    pub async fn fetch_search_suggestions(
+        &self,
+        query: String,
+        limit: u32,
+    ) -> Result<FfiSearchSuggestions, FfiError> {
+        Ok(self.core.fetch_search_suggestions(&query, limit).await?.into())
+    }
+
     pub async fn resolve_stream(
         &self,
         channel_login: String,
@@ -697,6 +732,42 @@ impl From<ChannelSearchItem> for FfiChannelSearchItem {
             avatar_url: v.avatar_url,
             viewer_count: v.viewer_count,
             is_partner: v.is_partner,
+        }
+    }
+}
+
+impl From<SearchSuggestionKind> for FfiSearchSuggestionKind {
+    fn from(v: SearchSuggestionKind) -> Self {
+        match v {
+            SearchSuggestionKind::LiveChannel => Self::LiveChannel,
+            SearchSuggestionKind::OfflineChannel => Self::OfflineChannel,
+            SearchSuggestionKind::Category => Self::Category,
+        }
+    }
+}
+
+impl From<SearchSuggestionItem> for FfiSearchSuggestionItem {
+    fn from(v: SearchSuggestionItem) -> Self {
+        Self {
+            kind: v.kind.into(),
+            id: v.id,
+            title: v.title,
+            login: v.login,
+            subtitle: v.subtitle,
+            stream_title: v.stream_title,
+            image_url: v.image_url,
+            is_partner: v.is_partner,
+            viewer_count: v.viewer_count,
+            follower_count: v.follower_count,
+        }
+    }
+}
+
+impl From<SearchSuggestions> for FfiSearchSuggestions {
+    fn from(v: SearchSuggestions) -> Self {
+        Self {
+            text_suggestions: v.text_suggestions,
+            items: v.items.into_iter().map(Into::into).collect(),
         }
     }
 }
