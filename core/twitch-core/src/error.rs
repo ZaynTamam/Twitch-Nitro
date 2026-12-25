@@ -32,6 +32,9 @@ pub enum CoreError {
     #[error("stream unavailable: {0}")]
     StreamUnavailable(String),
 
+    #[error("subscriber-only content: {0}")]
+    SubscriberOnly(String),
+
     #[error("irc error: {0}")]
     Irc(String),
 

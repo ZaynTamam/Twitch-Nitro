@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.media.AudioManager
+import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
@@ -16,6 +17,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,7 +30,10 @@ import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapTo
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -52,14 +57,17 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.FilterNone
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Settings
@@ -68,6 +76,7 @@ import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -75,6 +84,10 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -102,6 +115,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -132,10 +148,13 @@ import androidx.navigationevent.NavigationEventTransitionState
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.twitchnitro.app.data.ChatFontSizePreset
+import com.twitchnitro.app.player.PLAYBACK_SPEED_PRESETS
+import com.twitchnitro.app.player.PlaybackContentKind
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.player.SleepTimerController
 import com.twitchnitro.app.player.VideoAspectRatioMode
 import com.twitchnitro.app.player.VideoPlayerEngine
+import com.twitchnitro.app.player.formatPlaybackSpeedLabel
 import com.twitchnitro.app.player.formatSleepTimerBadgeMinutes
 import com.twitchnitro.app.player.formatSleepTimerCountdown
 import com.twitchnitro.app.ui.components.ChannelAvatar
@@ -150,6 +169,7 @@ import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
 import com.twitchnitro.app.ui.components.nitroGlassSurface
+import com.twitchnitro.app.ui.components.pressScale
 import com.twitchnitro.app.ui.theme.NitroColors
 import com.twitchnitro.app.ui.theme.NitroMotion
 import com.twitchnitro.app.ui.theme.miniPlayerControlsAlpha
@@ -214,6 +234,11 @@ fun PersistentPlayerOverlay(
     onCloseStream: () -> Unit,
     onRetryStream: () -> Unit,
     onReloadLiveEdge: () -> Boolean = { false },
+    onSeekTo: (Long) -> Unit = {},
+    onSeekBy: (Long) -> Unit = {},
+    onSelectPlaybackSpeed: (Float) -> Unit = {},
+    onReplay: () -> Unit = {},
+    onRefreshPosition: () -> Unit = {},
     onSelectQuality: (QualityOption) -> Unit,
     onTogglePlayPause: () -> Unit,
     onToggleMute: () -> Unit,
@@ -246,7 +271,9 @@ fun PersistentPlayerOverlay(
     var aspectToastLabel by remember { mutableStateOf<String?>(null) }
     var aspectToastSeq by remember { mutableIntStateOf(0) }
     var showQualitySheet by remember { mutableStateOf(false) }
+    var showSpeedSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var isScrubbingSeekBar by remember { mutableStateOf(false) }
     var dragHapticArmed by remember { mutableStateOf(false) }
 
     val initialBrightness = remember(currentView) {
@@ -449,10 +476,38 @@ fun PersistentPlayerOverlay(
         }
     }
 
-    LaunchedEffect(showHud, isLocked, state.playback.isPlaying, isExpandedSettled) {
-        if (showHud && !isLocked && state.playback.isPlaying && isExpandedSettled) {
+    LaunchedEffect(showHud, isLocked, state.playback.isPlaying, isExpandedSettled, isScrubbingSeekBar) {
+        if (showHud && !isLocked && state.playback.isPlaying && isExpandedSettled && !isScrubbingSeekBar) {
             delay(3_500L)
             showHud = false
+        }
+    }
+
+    // Battery-friendly 500ms position polling ONLY when VOD/Clip is playing, Expanded/Landscape, and not scrubbing.
+    val latestOnRefreshPosition by rememberUpdatedState(onRefreshPosition)
+    LaunchedEffect(
+        state.contentKind,
+        state.playback.isPlaying,
+        isExpandedSettled,
+        isLandscape,
+        isScrubbingSeekBar,
+    ) {
+        if (state.contentKind == PlaybackContentKind.Live) return@LaunchedEffect
+        if (isExpandedSettled || isLandscape) {
+            latestOnRefreshPosition()
+        }
+        if (!state.playback.isPlaying || (!isExpandedSettled && !isLandscape) || isScrubbingSeekBar) {
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(500L)
+            latestOnRefreshPosition()
+        }
+    }
+
+    LaunchedEffect(showHud, state.contentKind) {
+        if (showHud && state.contentKind != PlaybackContentKind.Live) {
+            latestOnRefreshPosition()
         }
     }
 
@@ -569,11 +624,17 @@ fun PersistentPlayerOverlay(
                     onSheetDragEnd = settleFromDrag,
                     onRetry = onRetryStream,
                     onReloadLiveEdge = onReloadLiveEdge,
+                    onSeekTo = onSeekTo,
+                    onSeekBy = onSeekBy,
+                    onReplay = onReplay,
+                    onScrubbingChanged = { scrubbing -> isScrubbingSeekBar = scrubbing },
                     onTogglePlayPause = onTogglePlayPause,
                     onToggleMute = onToggleMute,
                     onOpenQuality = { showQualitySheet = true },
+                    onOpenSpeed = { showSpeedSheet = true },
                     onOpenSleepTimer = { showSleepTimerSheet = true },
-                    onShare = { shareStreamLink(context, params.state.channelLogin) },
+                    onShare = { shareMediaLink(context, params.state) },
+                    onOpenExternalBrowser = { openExternalMediaBrowser(context, params.state.externalUrl) },
                     onToggleFullscreen = onToggleFullscreen,
                     onEnterPip = onEnterPip,
                     onToggleSideChat = onToggleSideChat,
@@ -622,7 +683,7 @@ fun PersistentPlayerOverlay(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 ),
             )
-            if (state.showSideChatInLandscape) {
+            if (state.contentKind == PlaybackContentKind.Live && state.showSideChatInLandscape) {
                 VerticalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
                 ChatPanel(
                     messages = state.messages,
@@ -735,8 +796,8 @@ fun PersistentPlayerOverlay(
                                 displayName = state.displayName,
                                 avatarUrl = avatarUrl,
                                 isPartner = isPartner,
-                                title = state.title,
-                                viewerCount = state.viewerCount,
+                                title = if (state.contentKind == PlaybackContentKind.Live) state.title else "",
+                                viewerCount = if (state.contentKind == PlaybackContentKind.Live) state.viewerCount else 0L,
                                 isFollowing = isFollowing,
                                 onToggleFollow = onToggleFollow,
                                 onOpenChannelProfile = onOpenChannelProfile,
@@ -745,22 +806,31 @@ fun PersistentPlayerOverlay(
 
                         HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
 
-                        ChatPanel(
-                            messages = state.messages,
-                            connectionState = state.chatState,
-                            roomState = state.roomState,
-                            chatSettings = state.chatSettings,
-                            canSend = state.canSendChat,
-                            composerText = state.composerText,
-                            chatError = state.chatError,
-                            onComposerTextChange = onComposerTextChange,
-                            onSend = onSendChat,
-                            onOpenLogin = onOpenLogin,
-                            onSelectFontSize = onSelectChatFontSize,
-                            onToggleTimestamps = onToggleChatTimestamps,
-                            onToggleAnimateEmotes = onToggleChatAnimateEmotes,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                        )
+                        if (state.contentKind == PlaybackContentKind.Live) {
+                            ChatPanel(
+                                messages = state.messages,
+                                connectionState = state.chatState,
+                                roomState = state.roomState,
+                                chatSettings = state.chatSettings,
+                                canSend = state.canSendChat,
+                                composerText = state.composerText,
+                                chatError = state.chatError,
+                                onComposerTextChange = onComposerTextChange,
+                                onSend = onSendChat,
+                                onOpenLogin = onOpenLogin,
+                                onSelectFontSize = onSelectChatFontSize,
+                                onToggleTimestamps = onToggleChatTimestamps,
+                                onToggleAnimateEmotes = onToggleChatAnimateEmotes,
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            )
+                        } else {
+                            VodClipDetailsPanel(
+                                state = state,
+                                onShare = { shareMediaLink(context, state) },
+                                onOpenInBrowser = { openExternalMediaBrowser(context, state.externalUrl) },
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }
@@ -798,6 +868,7 @@ fun PersistentPlayerOverlay(
                         shape = miniBarShape,
                         isAmoled = NitroColors.isAmoled,
                         reduceMotion = reduceMotion,
+                        highContrastOverlay = true,
                     )
                     .anchoredDraggable(
                         state = dragState,
@@ -837,13 +908,25 @@ fun PersistentPlayerOverlay(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            LiveDot(size = 5.dp)
+                            if (state.contentKind == PlaybackContentKind.Live) {
+                                LiveDot(size = 5.dp)
+                            }
                             Text(
                                 text = state.displayName.ifBlank { state.channelLogin },
                                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
+                            if (state.contentKind != PlaybackContentKind.Live) {
+                                Text(
+                                    text = if (state.contentKind == PlaybackContentKind.Vod) "· Video" else "· Clip",
+                                    color = NitroColors.TwitchPurpleActive,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                         if (state.title.isNotBlank()) {
                             Text(
@@ -857,15 +940,23 @@ fun PersistentPlayerOverlay(
                     }
                     IconButton(onClick = {
                         onMiniPlayerInteract()
-                        onTogglePlayPause()
+                        if (state.playback.isPlaybackEnded) {
+                            onReplay()
+                        } else {
+                            onTogglePlayPause()
+                        }
                     }) {
                         Icon(
-                            imageVector = if (state.playback.isPlaying) {
-                                Icons.Rounded.Pause
-                            } else {
-                                Icons.Rounded.PlayArrow
+                            imageVector = when {
+                                state.playback.isPlaybackEnded -> Icons.Rounded.Replay
+                                state.playback.isPlaying -> Icons.Rounded.Pause
+                                else -> Icons.Rounded.PlayArrow
                             },
-                            contentDescription = if (state.playback.isPlaying) "Pause" else "Play",
+                            contentDescription = when {
+                                state.playback.isPlaybackEnded -> "Replay"
+                                state.playback.isPlaying -> "Pause"
+                                else -> "Play"
+                            },
                             tint = NitroColors.TextPrimary,
                         )
                     }
@@ -937,6 +1028,17 @@ fun PersistentPlayerOverlay(
         )
     }
 
+    if (showSpeedSheet) {
+        PlaybackSpeedBottomSheet(
+            activeSpeed = state.playback.playbackSpeed,
+            onSelect = { speed ->
+                onSelectPlaybackSpeed(speed)
+                showSpeedSheet = false
+            },
+            onDismiss = { showSpeedSheet = false },
+        )
+    }
+
     if (showSleepTimerSheet) {
         SleepTimerBottomSheet(
             deadlineElapsedMs = state.sleepTimerDeadlineMs,
@@ -994,11 +1096,17 @@ private fun VideoStage(
     onSheetDragEnd: (Float) -> Unit,
     onRetry: () -> Unit,
     onReloadLiveEdge: () -> Boolean,
+    onSeekTo: (Long) -> Unit,
+    onSeekBy: (Long) -> Unit,
+    onReplay: () -> Unit,
+    onScrubbingChanged: (Boolean) -> Unit,
     onTogglePlayPause: () -> Unit,
     onToggleMute: () -> Unit,
     onOpenQuality: () -> Unit,
+    onOpenSpeed: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onShare: () -> Unit,
+    onOpenExternalBrowser: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onEnterPip: () -> Unit,
     onToggleSideChat: () -> Unit,
@@ -1006,6 +1114,7 @@ private fun VideoStage(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
@@ -1014,7 +1123,9 @@ private fun VideoStage(
     val latestIsLocked by rememberUpdatedState(isLocked)
     val latestIsLandscape by rememberUpdatedState(isLandscape)
     val latestGesturesEnabled by rememberUpdatedState(gesturesEnabled)
+    val latestContentKind by rememberUpdatedState(state.contentKind)
     val latestOnStageTap by rememberUpdatedState(onStageTap)
+    val latestOnSeekBy by rememberUpdatedState(onSeekBy)
     val latestOnPinchZoom by rememberUpdatedState(onPinchZoom)
     val latestOnSheetDragDelta by rememberUpdatedState(onSheetDragDelta)
     val latestOnSheetDragEnd by rememberUpdatedState(onSheetDragEnd)
@@ -1024,8 +1135,20 @@ private fun VideoStage(
     var isDraggingOsd by remember { mutableStateOf(false) }
     var osdTriggerSeq by remember { mutableIntStateOf(0) }
 
+    var doubleTapSeekSide by remember { mutableIntStateOf(0) } // -1 = left (-10s), +1 = right (+10s)
+    var doubleTapSeekSeq by remember { mutableIntStateOf(0) }
+    var pendingSingleTapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var lastTapMs by remember { mutableStateOf(0L) }
+    var lastTapSide by remember { mutableIntStateOf(0) }
+
     var liveSyncStatus by remember { mutableStateOf<String?>(null) }
     var liveSyncSeq by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(doubleTapSeekSeq) {
+        if (doubleTapSeekSeq == 0) return@LaunchedEffect
+        delay(650L)
+        doubleTapSeekSide = 0
+    }
 
     LaunchedEffect(isDraggingOsd, osdTriggerSeq) {
         if (!isDraggingOsd && gestureOverlay != null) {
@@ -1084,7 +1207,39 @@ private fun VideoStage(
                                 if (activeMode == ActiveStageGesture.None && !movedBeyondSlop) {
                                     val upChange = event.changes.firstOrNull()
                                     if (upChange == null || !upChange.isConsumed) {
-                                        latestOnStageTap()
+                                        val isSeekable = latestContentKind != PlaybackContentKind.Live
+                                        val width = currentSize.width.coerceAtLeast(1).toFloat()
+                                        val xRatio = down.position.x / width
+                                        val side = when {
+                                            !isSeekable || locked || inDeadzone -> 0
+                                            xRatio <= 0.35f -> -1
+                                            xRatio >= 0.65f -> 1
+                                            else -> 0
+                                        }
+                                        val now = SystemClock.uptimeMillis()
+                                        if (side != 0 && side == lastTapSide && (now - lastTapMs) <= 260L) {
+                                            pendingSingleTapJob?.cancel()
+                                            pendingSingleTapJob = null
+                                            lastTapMs = 0L
+                                            lastTapSide = 0
+                                            doubleTapSeekSide = side
+                                            doubleTapSeekSeq += 1
+                                            latestOnSeekBy(if (side < 0) -10_000L else 10_000L)
+                                        } else if (side != 0) {
+                                            lastTapMs = now
+                                            lastTapSide = side
+                                            pendingSingleTapJob?.cancel()
+                                            pendingSingleTapJob = scope.launch {
+                                                delay(230L)
+                                                lastTapSide = 0
+                                                latestOnStageTap()
+                                            }
+                                        } else {
+                                            pendingSingleTapJob?.cancel()
+                                            pendingSingleTapJob = null
+                                            lastTapSide = 0
+                                            latestOnStageTap()
+                                        }
                                     }
                                 } else if (activeMode == ActiveStageGesture.Minimize) {
                                     val vy = velocityTracker.calculateVelocity().y
@@ -1315,6 +1470,7 @@ private fun VideoStage(
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .padding(horizontal = 24.dp)
                     .background(NitroColors.HudScrim, RoundedCornerShape(10.dp))
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1324,16 +1480,37 @@ private fun VideoStage(
                     style = MaterialTheme.typography.bodySmall,
                     color = NitroColors.TextPrimary,
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                TextButton(onClick = onRetry) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = null,
-                        tint = NitroColors.TextPrimary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Retry", color = NitroColors.TextPrimary)
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!state.isSubscriberOnlyError) {
+                        TextButton(onClick = onRetry) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = NitroColors.TextPrimary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Retry", color = NitroColors.TextPrimary)
+                        }
+                    }
+                    if (state.contentKind != PlaybackContentKind.Live &&
+                        isSafeExternalHttpsUrl(state.externalUrl)
+                    ) {
+                        TextButton(onClick = onOpenExternalBrowser) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = null,
+                                tint = NitroColors.TwitchPurpleActive,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Open in browser", color = NitroColors.TwitchPurpleActive)
+                        }
+                    }
                 }
             }
         } else if (state.isResolvingStream || state.playback.isBuffering) {
@@ -1344,6 +1521,34 @@ private fun VideoStage(
                     .align(Alignment.Center)
                     .size(28.dp),
             )
+        }
+
+        // Double-tap left/right seek feedback pill (-10s / +10s)
+        if (doubleTapSeekSide != 0 && gestureOverlay == null) {
+            Row(
+                modifier = Modifier
+                    .align(if (doubleTapSeekSide < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(horizontal = 28.dp)
+                    .background(NitroColors.HudSurface, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = if (doubleTapSeekSide < 0) Icons.Rounded.Replay10 else Icons.Rounded.Forward10,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = if (doubleTapSeekSide < 0) "-10s" else "+10s",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                )
+            }
         }
 
         // Gesture brightness / volume indicator
@@ -1475,7 +1680,23 @@ private fun VideoStage(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            LiveDot(size = 6.dp)
+                            if (state.contentKind == PlaybackContentKind.Live) {
+                                LiveDot(size = 6.dp)
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(NitroColors.PillScrim)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = if (state.contentKind == PlaybackContentKind.Vod) "VOD" else "CLIP",
+                                        color = NitroColors.TwitchPurpleActive,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
                             Text(
                                 text = state.displayName,
                                 style = MaterialTheme.typography.titleMedium,
@@ -1540,7 +1761,7 @@ private fun VideoStage(
                             modifier = Modifier.size(21.dp),
                         )
                     }
-                    if (isLandscape) {
+                    if (isLandscape && state.contentKind == PlaybackContentKind.Live) {
                         IconButton(onClick = onToggleSideChat, modifier = Modifier.size(40.dp)) {
                             Icon(
                                 imageVector = Icons.Rounded.ChatBubbleOutline,
@@ -1560,153 +1781,337 @@ private fun VideoStage(
                     }
                 }
 
-                // Center Play / Pause button (matches official Twitch HUD center control)
+                // Center transport controls: Live -> Play/Pause; VOD/Clip -> -10s / Play-Pause (or Replay) / +10s
                 if (!state.isResolvingStream && !state.playback.isBuffering && gestureOverlay == null) {
-                    IconButton(
-                        onClick = onTogglePlayPause,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(56.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (state.playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (state.playback.isPlaying) "Pause" else "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(40.dp),
-                        )
+                    if (state.contentKind == PlaybackContentKind.Live) {
+                        IconButton(
+                            onClick = onTogglePlayPause,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(56.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (state.playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (state.playback.isPlaying) "Pause" else "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(40.dp),
+                            )
+                        }
+                    } else if (state.playback.isPlaybackEnded) {
+                        IconButton(
+                            onClick = onReplay,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(60.dp)
+                                .clip(CircleShape)
+                                .background(NitroColors.HudSurface),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Replay,
+                                contentDescription = "Replay",
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp),
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.align(Alignment.Center),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(26.dp),
+                        ) {
+                            IconButton(
+                                onClick = { onSeekBy(-10_000L) },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Replay10,
+                                    contentDescription = "Rewind 10 seconds",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(30.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = onTogglePlayPause,
+                                modifier = Modifier.size(56.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (state.playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (state.playback.isPlaying) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(40.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { onSeekBy(10_000L) },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Forward10,
+                                    contentDescription = "Forward 10 seconds",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(30.dp),
+                                )
+                            }
+                        }
                     }
                 }
 
-                // Bottom HUD row: Unified Live + Viewers + Uptime pill (left) | Quality + Mute + Fullscreen (right)
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
+                // Bottom HUD area
+                if (state.contentKind == PlaybackContentKind.Live) {
+                    // Live bottom row: Unified Live + Viewers + Uptime pill (left) | Quality + Mute + Fullscreen (right)
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp),
-                        contentAlignment = Alignment.CenterStart,
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(NitroColors.PillScrim)
+                                    .clickable {
+                                        if (onReloadLiveEdge()) {
+                                            liveSyncSeq += 1
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                LiveDot(size = 6.dp)
+                                Text(
+                                    text = liveSyncStatus ?: "LIVE",
+                                    color = if (liveSyncStatus != null) NitroColors.TwitchPurpleActive else Color.White,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                                if (liveSyncStatus == null) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Catch up to live",
+                                        tint = NitroColors.TextSecondary,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                                if (state.viewerCount > 0L) {
+                                    Text(
+                                        text = "·",
+                                        color = NitroColors.TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 14.sp,
+                                    )
+                                    Text(
+                                        text = formatViewerCount(state.viewerCount),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = Color.White,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        maxLines = 1,
+                                    )
+                                }
+                                val uptime = uptimeText
+                                if (!uptime.isNullOrEmpty()) {
+                                    Text(
+                                        text = "·",
+                                        color = NitroColors.TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 14.sp,
+                                    )
+                                    Text(
+                                        text = uptime,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = Color.White,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+
+                        val activeLabel = state.qualities
+                            .firstOrNull { it.id == state.playback.activeQualityId }
+                            ?.label ?: "Auto"
+                        Text(
+                            text = activeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            maxLines = 1,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(5.dp))
-                                .background(NitroColors.PillScrim)
-                                .clickable {
-                                    if (onReloadLiveEdge()) {
-                                        liveSyncSeq += 1
-                                    }
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                        LiveDot(size = 6.dp)
-                        Text(
-                            text = liveSyncStatus ?: "LIVE",
-                            color = if (liveSyncStatus != null) NitroColors.TwitchPurpleActive else Color.White,
-                            fontSize = 11.5.sp,
-                            lineHeight = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
+                                .clickable(onClick = onOpenQuality)
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
                         )
-                        if (liveSyncStatus == null) {
+                        if (isLandscape) {
+                            IconButton(onClick = onCycleAspectMode, modifier = Modifier.size(40.dp)) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AspectRatio,
+                                    contentDescription = "Aspect ratio (${aspectMode.label})",
+                                    tint = if (aspectMode != VideoAspectRatioMode.Fit) {
+                                        NitroColors.TwitchPurpleActive
+                                    } else {
+                                        Color.White
+                                    },
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                        }
+                        IconButton(onClick = onToggleMute, modifier = Modifier.size(40.dp)) {
                             Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Catch up to live",
-                                tint = NitroColors.TextSecondary,
-                                modifier = Modifier.size(12.dp),
-                            )
-                        }
-                        if (state.viewerCount > 0L) {
-                            Text(
-                                text = "·",
-                                color = NitroColors.TextSecondary,
-                                fontSize = 11.5.sp,
-                                lineHeight = 14.sp,
-                            )
-                            Text(
-                                text = formatViewerCount(state.viewerCount),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    color = Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                maxLines = 1,
-                            )
-                        }
-                        val uptime = uptimeText
-                        if (!uptime.isNullOrEmpty()) {
-                            Text(
-                                text = "·",
-                                color = NitroColors.TextSecondary,
-                                fontSize = 11.5.sp,
-                                lineHeight = 14.sp,
-                            )
-                            Text(
-                                text = uptime,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    color = Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        }
-                    }
-
-                    val activeLabel = state.qualities
-                        .firstOrNull { it.id == state.playback.activeQualityId }
-                        ?.label ?: "Auto"
-                    Text(
-                        text = activeLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .clickable(onClick = onOpenQuality)
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                    )
-                    if (isLandscape) {
-                        IconButton(onClick = onCycleAspectMode, modifier = Modifier.size(40.dp)) {
-                            Icon(
-                                imageVector = Icons.Outlined.AspectRatio,
-                                contentDescription = "Aspect ratio (${aspectMode.label})",
-                                tint = if (aspectMode != VideoAspectRatioMode.Fit) {
-                                    NitroColors.TwitchPurpleActive
+                                imageVector = if (state.playback.isMuted) {
+                                    Icons.AutoMirrored.Rounded.VolumeOff
                                 } else {
-                                    Color.White
+                                    Icons.AutoMirrored.Rounded.VolumeUp
                                 },
+                                contentDescription = if (state.playback.isMuted) "Unmute" else "Mute",
+                                tint = Color.White,
                                 modifier = Modifier.size(21.dp),
                             )
                         }
+                        IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                imageVector = if (isLandscape) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                contentDescription = if (isLandscape) "Exit fullscreen" else "Fullscreen",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                     }
-                    IconButton(onClick = onToggleMute, modifier = Modifier.size(40.dp)) {
-                        Icon(
-                            imageVector = if (state.playback.isMuted) {
-                                Icons.AutoMirrored.Rounded.VolumeOff
-                            } else {
-                                Icons.AutoMirrored.Rounded.VolumeUp
+                } else {
+                    // VOD / Clip bottom area: Interactive seekbar + timecode / speed / quality / mute / fullscreen
+                    var dragFraction by remember { mutableStateOf<Float?>(null) }
+                    val durationMs = state.playback.durationMs.coerceAtLeast(0L)
+                    val displayPosMs = if (dragFraction != null && durationMs > 0L) {
+                        (dragFraction!! * durationMs).toLong().coerceIn(0L, durationMs)
+                    } else {
+                        state.playback.positionMs.coerceAtLeast(0L)
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 6.dp, bottom = 4.dp),
+                    ) {
+                        VodClipSeekBar(
+                            positionMs = displayPosMs,
+                            bufferedMs = state.playback.bufferedPositionMs,
+                            durationMs = durationMs,
+                            onScrubFractionChange = { frac ->
+                                dragFraction = frac
+                                onScrubbingChanged(frac != null)
                             },
-                            contentDescription = if (state.playback.isMuted) "Unmute" else "Mute",
-                            tint = Color.White,
-                            modifier = Modifier.size(21.dp),
+                            onCommitSeek = { targetMs ->
+                                dragFraction = null
+                                onScrubbingChanged(false)
+                                onSeekTo(targetMs)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                    }
-                    IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(40.dp)) {
-                        Icon(
-                            imageVector = if (isLandscape) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                            contentDescription = if (isLandscape) "Exit fullscreen" else "Fullscreen",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp),
-                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${formatMediaDuration(displayPosMs / 1_000L)} / ${formatMediaDuration(durationMs / 1_000L)}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f),
+                            )
+
+                            val speedLabel = formatPlaybackSpeedLabel(state.playback.playbackSpeed)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(
+                                        if (state.playback.playbackSpeed != 1.0f) {
+                                            NitroColors.TwitchPurplePrimary.copy(alpha = 0.85f)
+                                        } else {
+                                            NitroColors.PillScrim
+                                        },
+                                    )
+                                    .clickable(onClick = onOpenSpeed)
+                                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = speedLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    maxLines = 1,
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(4.dp))
+
+                            val activeLabel = state.qualities
+                                .firstOrNull { it.id == state.playback.activeQualityId }
+                                ?.label ?: "Auto"
+                            Text(
+                                text = activeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .clickable(onClick = onOpenQuality)
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                            )
+                            if (isLandscape) {
+                                IconButton(onClick = onCycleAspectMode, modifier = Modifier.size(38.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AspectRatio,
+                                        contentDescription = "Aspect ratio (${aspectMode.label})",
+                                        tint = if (aspectMode != VideoAspectRatioMode.Fit) {
+                                            NitroColors.TwitchPurpleActive
+                                        } else {
+                                            Color.White
+                                        },
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            IconButton(onClick = onToggleMute, modifier = Modifier.size(38.dp)) {
+                                Icon(
+                                    imageVector = if (state.playback.isMuted) {
+                                        Icons.AutoMirrored.Rounded.VolumeOff
+                                    } else {
+                                        Icons.AutoMirrored.Rounded.VolumeUp
+                                    },
+                                    contentDescription = if (state.playback.isMuted) "Unmute" else "Mute",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(38.dp)) {
+                                Icon(
+                                    imageVector = if (isLandscape) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                    contentDescription = if (isLandscape) "Exit fullscreen" else "Fullscreen",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1873,17 +2278,370 @@ private fun readSystemBrightnessNormalized(context: Context): Float {
     }.getOrDefault(0.5f)
 }
 
-private fun shareStreamLink(context: Context, channelLogin: String) {
-    val cleanLogin = channelLogin.trim()
-    if (cleanLogin.isEmpty()) return
+private fun shareMediaLink(context: Context, state: PlayerScreenUiState) {
+    val targetUrl = when {
+        state.contentKind != PlaybackContentKind.Live && isSafeExternalHttpsUrl(state.externalUrl) ->
+            state.externalUrl
+        state.channelLogin.isNotBlank() -> "https://twitch.tv/${state.channelLogin.trim()}"
+        else -> return
+    }
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, "https://twitch.tv/$cleanLogin")
+        putExtra(Intent.EXTRA_TEXT, targetUrl)
     }
     try {
-        context.startActivity(Intent.createChooser(sendIntent, "Share stream"))
+        context.startActivity(Intent.createChooser(sendIntent, "Share"))
     } catch (_: ActivityNotFoundException) {
         // No share target available on device.
+    }
+}
+
+private fun openExternalMediaBrowser(context: Context, rawUrl: String) {
+    if (!isSafeExternalHttpsUrl(rawUrl)) return
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl))
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        // No browser installed.
+    }
+}
+
+@Composable
+private fun VodClipSeekBar(
+    positionMs: Long,
+    bufferedMs: Long,
+    durationMs: Long,
+    onScrubFractionChange: (Float?) -> Unit,
+    onCommitSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var trackWidthPx by remember { mutableFloatStateOf(1f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var localFraction by remember { mutableFloatStateOf(0f) }
+
+    val latestDurationMs by rememberUpdatedState(durationMs)
+    val latestOnScrubChange by rememberUpdatedState(onScrubFractionChange)
+    val latestOnCommitSeek by rememberUpdatedState(onCommitSeek)
+
+    val playedFraction = if (isDragging) {
+        localFraction
+    } else if (durationMs > 0L) {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val bufferedFraction = if (durationMs > 0L) {
+        (bufferedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    Box(
+        modifier = modifier
+            .height(26.dp)
+            .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1).toFloat() }
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val dur = latestDurationMs
+                    if (dur <= 0L) return@detectTapGestures
+                    val frac = (offset.x / trackWidthPx).coerceIn(0f, 1f)
+                    latestOnCommitSeek((frac * dur).toLong())
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        if (latestDurationMs <= 0L) return@detectHorizontalDragGestures
+                        isDragging = true
+                        localFraction = (offset.x / trackWidthPx).coerceIn(0f, 1f)
+                        latestOnScrubChange(localFraction)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        if (!isDragging) return@detectHorizontalDragGestures
+                        change.consume()
+                        localFraction = (change.position.x / trackWidthPx).coerceIn(0f, 1f)
+                        latestOnScrubChange(localFraction)
+                    },
+                    onDragEnd = {
+                        if (!isDragging) return@detectHorizontalDragGestures
+                        isDragging = false
+                        val dur = latestDurationMs
+                        latestOnCommitSeek((localFraction * dur).toLong())
+                    },
+                    onDragCancel = {
+                        if (!isDragging) return@detectHorizontalDragGestures
+                        isDragging = false
+                        latestOnScrubChange(null)
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(20.dp),
+        ) {
+            val barH = if (isDragging) 4.dp.toPx() else 3.dp.toPx()
+            val topY = (size.height - barH) / 2f
+            val radius = CornerRadius(barH / 2f, barH / 2f)
+
+            // Unplayed track
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.28f),
+                topLeft = Offset(0f, topY),
+                size = Size(size.width, barH),
+                cornerRadius = radius,
+            )
+            // Buffered segment
+            if (bufferedFraction > 0f) {
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.48f),
+                    topLeft = Offset(0f, topY),
+                    size = Size(size.width * bufferedFraction, barH),
+                    cornerRadius = radius,
+                )
+            }
+            // Active played segment
+            if (playedFraction > 0f) {
+                drawRoundRect(
+                    color = NitroColors.TwitchPurplePrimary,
+                    topLeft = Offset(0f, topY),
+                    size = Size(size.width * playedFraction, barH),
+                    cornerRadius = radius,
+                )
+            }
+            // Thumb
+            val thumbRadius = if (isDragging) 7.dp.toPx() else 5.5.dp.toPx()
+            val thumbX = (size.width * playedFraction).coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius))
+            drawCircle(
+                color = Color.White,
+                radius = thumbRadius,
+                center = Offset(thumbX, size.height / 2f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun VodClipDetailsPanel(
+    state: PlayerScreenUiState,
+    onShare: () -> Unit,
+    onOpenInBrowser: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isVod = state.contentKind == PlaybackContentKind.Vod
+    val relativeDate = remember(state.createdAt) { formatRelativeDate(state.createdAt) }
+    val durationSec = (state.playback.durationMs / 1_000L).coerceAtLeast(0L)
+    val metaParts = buildList {
+        if (state.viewerCount > 0L) add("${formatViewerCount(state.viewerCount)} views")
+        if (relativeDate.isNotBlank()) add(relativeDate)
+        if (durationSec > 0L) add(formatMediaDuration(durationSec))
+    }
+
+    Column(
+        modifier = modifier
+            .background(NitroColors.Background)
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Text(
+            text = state.title.ifBlank { if (isVod) "Past Broadcast" else "Clip" },
+            color = NitroColors.TextPrimary,
+            fontSize = 16.5.sp,
+            lineHeight = 22.sp,
+            fontWeight = FontWeight.Bold,
+        )
+
+        if (metaParts.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = metaParts.joinToString(" · "),
+                color = NitroColors.TextSecondary,
+                fontSize = 13.sp,
+            )
+        }
+
+        if (!isVod && state.curatorName.isNotBlank()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Clipped by ${state.curatorName}",
+                color = NitroColors.TextMuted,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+
+        if (state.gameName.isNotBlank()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(NitroColors.ChipSurface)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.FilterNone,
+                    contentDescription = null,
+                    tint = NitroColors.TextPrimary,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = state.gameName,
+                    color = NitroColors.TextPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val shareInteraction = remember { MutableInteractionSource() }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .pressScale(shareInteraction)
+                    .height(42.dp)
+                    .clip(CircleShape)
+                    .background(NitroColors.ChipSurface)
+                    .border(0.75.dp, NitroColors.HairlineStrong, CircleShape)
+                    .clickable(
+                        interactionSource = shareInteraction,
+                        indication = null,
+                        onClick = onShare,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Share,
+                    contentDescription = null,
+                    tint = NitroColors.TextPrimary,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Share",
+                    color = NitroColors.TextPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            if (isSafeExternalHttpsUrl(state.externalUrl)) {
+                val browserInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .pressScale(browserInteraction)
+                        .height(42.dp)
+                        .clip(CircleShape)
+                        .background(NitroColors.ChipSurface)
+                        .border(0.75.dp, NitroColors.HairlineStrong, CircleShape)
+                        .clickable(
+                            interactionSource = browserInteraction,
+                            indication = null,
+                            onClick = onOpenInBrowser,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = null,
+                        tint = NitroColors.TwitchPurpleActive,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Open in browser",
+                        color = NitroColors.TextPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
+        if (isVod) {
+            Spacer(modifier = Modifier.height(20.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = "VOD chat replay is not supported yet.",
+                color = NitroColors.TextMuted,
+                fontSize = 13.sp,
+            )
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlaybackSpeedBottomSheet(
+    activeSpeed: Float,
+    onSelect: (Float) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = NitroColors.Surface,
+        contentColor = NitroColors.TextPrimary,
+        scrimColor = NitroColors.CanvasBlack.copy(alpha = 0.72f),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp),
+        ) {
+            Text(
+                text = "Playback Speed",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = NitroColors.TextPrimary,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+            PLAYBACK_SPEED_PRESETS.forEach { preset ->
+                val selected = abs(preset - activeSpeed) < 0.01f
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clickable { onSelect(preset) }
+                        .padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (abs(preset - 1.0f) < 0.01f) "1x (Normal)" else formatPlaybackSpeedLabel(preset),
+                        fontSize = 15.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) NitroColors.TwitchPurpleActive else NitroColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = NitroColors.TwitchPurpleActive,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

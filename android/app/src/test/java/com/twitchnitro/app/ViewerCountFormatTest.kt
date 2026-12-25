@@ -30,13 +30,19 @@ import com.twitchnitro.app.data.retryOnTransientNetwork
 import com.twitchnitro.app.data.shouldTriggerAutoReconnect
 import com.twitchnitro.app.data.toUserFriendlyMessage
 import com.twitchnitro.app.data.toggleLocalFollowList
+import com.twitchnitro.app.player.PlaybackContentKind
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.player.SleepTimerController
 import com.twitchnitro.app.player.VideoAspectRatioMode
 import com.twitchnitro.app.player.ViewportCardBounds
+import com.twitchnitro.app.player.clampPlaybackSpeed
+import com.twitchnitro.app.player.clampSeekPositionMs
+import com.twitchnitro.app.player.computeSkipSeekTargetMs
+import com.twitchnitro.app.player.formatPlaybackSpeedLabel
 import com.twitchnitro.app.player.formatSleepTimerBadgeMinutes
 import com.twitchnitro.app.player.formatSleepTimerCountdown
+import com.twitchnitro.app.player.resolvePlaybackSpeedForContentKind
 import com.twitchnitro.app.player.selectDefaultQuality
 import com.twitchnitro.app.player.selectDominantVisibleCardKey
 import com.twitchnitro.app.player.shouldAllowAutoplayPreview
@@ -49,6 +55,7 @@ import com.twitchnitro.app.ui.screens.ChatMergeOp
 import com.twitchnitro.app.ui.screens.ChatMessageUi
 import com.twitchnitro.app.ui.screens.ChatRoomStateUi
 import com.twitchnitro.app.ui.screens.ChatSegmentUi
+import com.twitchnitro.app.ui.screens.ClipPeriodFilter
 import com.twitchnitro.app.ui.screens.LiveChannelUi
 import com.twitchnitro.app.ui.screens.canAttachToEngine
 import com.twitchnitro.app.ui.screens.deriveHomeCategoryChips
@@ -85,6 +92,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import uniffi.twitch_ffi.FfiClipPeriod
 import uniffi.twitch_ffi.FfiException
 
 class ViewerCountFormatTest {
@@ -995,5 +1003,64 @@ class ViewerCountFormatTest {
         )
         val upcoming = filterUpcomingScheduleSegments(mixedSchedule, nowMs)
         assertEquals(listOf("future-1", "future-2"), upcoming.map { it.id })
+    }
+
+    @Test
+    fun vodClipSeekClampSpeedResetClipPeriodAndSubscriberOnlyErrorWorkSafely() = runBlocking {
+        // 1. Seek & ±10s skip clamping at 0 and durationMs boundaries
+        assertEquals(0L, clampSeekPositionMs(-5_000L, 60_000L))
+        assertEquals(60_000L, clampSeekPositionMs(95_000L, 60_000L))
+        assertEquals(12_000L, clampSeekPositionMs(12_000L, 60_000L))
+        assertEquals(0L, computeSkipSeekTargetMs(4_000L, -10_000L, 60_000L))
+        assertEquals(60_000L, computeSkipSeekTargetMs(55_000L, 10_000L, 60_000L))
+        assertEquals(30_000L, computeSkipSeekTargetMs(20_000L, 10_000L, 60_000L))
+
+        // 2. Playback speed clamping & automatic reset to 1.0f when entering Live mode
+        assertEquals(0.5f, clampPlaybackSpeed(0.1f))
+        assertEquals(2.0f, clampPlaybackSpeed(4.0f))
+        assertEquals(1.0f, clampPlaybackSpeed(Float.NaN))
+        assertEquals(1.5f, resolvePlaybackSpeedForContentKind(PlaybackContentKind.Vod, 1.5f))
+        assertEquals(1.25f, resolvePlaybackSpeedForContentKind(PlaybackContentKind.Clip, 1.25f))
+        assertEquals(1.0f, resolvePlaybackSpeedForContentKind(PlaybackContentKind.Live, 1.75f))
+        assertEquals("1x", formatPlaybackSpeedLabel(1.0f))
+        assertEquals("1.5x", formatPlaybackSpeedLabel(1.5f))
+        assertEquals("2x", formatPlaybackSpeedLabel(2.0f))
+
+        // 3. ClipPeriodFilter -> FfiClipPeriod mapping
+        assertEquals(FfiClipPeriod.LAST_DAY, ClipPeriodFilter.LastDay.ffiPeriod)
+        assertEquals(FfiClipPeriod.LAST_WEEK, ClipPeriodFilter.LastWeek.ffiPeriod)
+        assertEquals(FfiClipPeriod.LAST_MONTH, ClipPeriodFilter.LastMonth.ffiPeriod)
+        assertEquals(FfiClipPeriod.ALL_TIME, ClipPeriodFilter.AllTime.ffiPeriod)
+
+        // 4. ErrorMapper maps SubscriberOnly cleanly (no URL/msg= leak) & never retries it
+        val subErr = FfiException.SubscriberOnly("msg=https://usher.ttvnw.net/vod/12345 SUB_ONLY")
+        val friendly = subErr.toUserFriendlyMessage()
+        assertEquals("This video is for subscribers only.", friendly)
+        assertFalse(friendly.contains("http"))
+        assertFalse(friendly.contains("msg="))
+
+        var attempts = 0
+        try {
+            retryOnTransientNetwork(isOnline = { true }, delayFn = {}) {
+                attempts += 1
+                throw subErr
+            }
+            fail("Expected SubscriberOnly to propagate without retry")
+        } catch (_: FfiException.SubscriberOnly) {
+            assertEquals(1, attempts)
+        }
+
+        // 5. canAttachToEngine separates Live vs Vod vs Clip cleanly
+        val sampleQuality = listOf(QualityOption("auto", "Auto", "https://example.com/p.m3u8"))
+        val vodState = PlayerPlaybackState(
+            contentKind = PlaybackContentKind.Vod,
+            activeMediaId = "2962393040",
+            hasActiveMedia = true,
+            activeChannelLogin = "shroud",
+            availableQualities = sampleQuality,
+        )
+        assertTrue(canAttachToEngine(vodState, "shroud", PlaybackContentKind.Vod, "2962393040"))
+        assertFalse(canAttachToEngine(vodState, "shroud", PlaybackContentKind.Live, ""))
+        assertFalse(canAttachToEngine(vodState, "shroud", PlaybackContentKind.Vod, "9999999"))
     }
 }

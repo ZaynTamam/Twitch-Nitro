@@ -114,12 +114,6 @@ import com.twitchnitro.app.ui.theme.NitroColors
 import com.twitchnitro.app.ui.theme.NitroMotion
 import kotlinx.coroutines.delay
 
-private data class ExternalMediaSheetPayload(
-    val title: String,
-    val subtitle: String,
-    val url: String,
-)
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChannelScreen(
@@ -130,6 +124,7 @@ fun ChannelScreen(
     onFeedScrollDelta: (scrollDownDeltaPx: Float, isAtTop: Boolean) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onSelectTab: (ChannelTab) -> Unit,
+    onSelectClipPeriod: (ClipPeriodFilter) -> Unit = {},
     onRefresh: () -> Unit,
     onRetryProfile: () -> Unit,
     onRetryVideos: () -> Unit,
@@ -137,6 +132,8 @@ fun ChannelScreen(
     onRetrySchedule: () -> Unit,
     onToggleFollow: (login: String, displayName: String, avatarUrl: String, isPartner: Boolean) -> Unit,
     onOpenLiveStream: (LiveChannelUi) -> Unit,
+    onOpenVod: (ChannelProfileUi, ChannelVideoUi) -> Unit = { _, _ -> },
+    onOpenClip: (ChannelProfileUi, ChannelClipUi) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -153,7 +150,6 @@ fun ChannelScreen(
     }
 
     var showOverflowSheet by remember { mutableStateOf(false) }
-    var externalMediaSheet by remember { mutableStateOf<ExternalMediaSheetPayload?>(null) }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(feedbackBanner) {
@@ -373,11 +369,7 @@ fun ChannelScreen(
                                                 videos = state.recentVideos,
                                                 liveFallbackThumbnailUrl = profile.liveStream?.thumbnailUrl,
                                                 onVideoClick = { video ->
-                                                    externalMediaSheet = ExternalMediaSheetPayload(
-                                                        title = video.title.ifBlank { "Past Broadcast" },
-                                                        subtitle = buildVideoMetaSubtitle(video),
-                                                        url = video.url,
-                                                    )
+                                                    onOpenVod(profile, video)
                                                 },
                                             )
                                         }
@@ -492,11 +484,7 @@ fun ChannelScreen(
                                                     null
                                                 },
                                                 onClick = {
-                                                    externalMediaSheet = ExternalMediaSheetPayload(
-                                                        title = video.title.ifBlank { "Past Broadcast" },
-                                                        subtitle = buildVideoMetaSubtitle(video),
-                                                        url = video.url,
-                                                    )
+                                                    onOpenVod(profile, video)
                                                 },
                                             )
                                         }
@@ -505,6 +493,12 @@ fun ChannelScreen(
                             }
 
                             ChannelTab.Clips -> {
+                                item(key = "__clips_period_filter__") {
+                                    ChannelClipPeriodFilterRow(
+                                        activePeriod = state.activeClipPeriod,
+                                        onSelectPeriod = onSelectClipPeriod,
+                                    )
+                                }
                                 when {
                                     state.isLoadingClips && state.clips.isEmpty() -> {
                                         item(key = "__clips_loading__") {
@@ -523,16 +517,52 @@ fun ChannelScreen(
 
                                     state.clips.isEmpty() -> {
                                         item(key = "__clips_empty__") {
-                                            ChannelTabEmptyState(
-                                                message = "No recent clips from the last 30 days.",
-                                            )
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 32.dp, vertical = 40.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                Text(
+                                                    text = if (state.activeClipPeriod == ClipPeriodFilter.AllTime) {
+                                                        "No clips available for this channel."
+                                                    } else {
+                                                        "No clips found for this period."
+                                                    },
+                                                    color = NitroColors.TextSecondary,
+                                                    fontSize = 14.sp,
+                                                )
+                                                if (state.activeClipPeriod != ClipPeriodFilter.AllTime) {
+                                                    val allTimeInteraction = remember { MutableInteractionSource() }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .pressScale(allTimeInteraction)
+                                                            .clip(CircleShape)
+                                                            .background(NitroColors.TwitchPurplePrimary)
+                                                            .clickable(
+                                                                interactionSource = allTimeInteraction,
+                                                                indication = null,
+                                                                onClick = { onSelectClipPeriod(ClipPeriodFilter.AllTime) },
+                                                            )
+                                                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = "Show all-time clips",
+                                                            color = Color.White,
+                                                            fontSize = 13.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
 
                                     else -> {
                                         item(key = "__clips_header__") {
                                             Text(
-                                                text = "TOP CLIPS (LAST 30 DAYS)",
+                                                text = state.activeClipPeriod.headerLabel,
                                                 color = NitroColors.TextPrimary,
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.Bold,
@@ -540,7 +570,7 @@ fun ChannelScreen(
                                                 modifier = Modifier.padding(
                                                     start = 16.dp,
                                                     end = 16.dp,
-                                                    top = 16.dp,
+                                                    top = 6.dp,
                                                     bottom = 8.dp,
                                                 ),
                                             )
@@ -552,11 +582,7 @@ fun ChannelScreen(
                                             ChannelClipListCard(
                                                 clip = clip,
                                                 onClick = {
-                                                    externalMediaSheet = ExternalMediaSheetPayload(
-                                                        title = clip.title.ifBlank { "Clip" },
-                                                        subtitle = buildClipMetaSubtitle(clip),
-                                                        url = clip.url,
-                                                    )
+                                                    onOpenClip(profile, clip)
                                                 },
                                             )
                                         }
@@ -731,77 +757,6 @@ fun ChannelScreen(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                }
-            }
-        }
-    }
-
-    val mediaPayload = externalMediaSheet
-    if (mediaPayload != null) {
-        ModalBottomSheet(
-            onDismissRequest = { externalMediaSheet = null },
-            containerColor = NitroColors.Surface,
-            contentColor = NitroColors.TextPrimary,
-            scrimColor = NitroColors.CanvasBlack.copy(alpha = 0.72f),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
-                    .padding(bottom = 16.dp),
-            ) {
-                Text(
-                    text = mediaPayload.title,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = NitroColors.TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (mediaPayload.subtitle.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = mediaPayload.subtitle,
-                        fontSize = 13.sp,
-                        color = NitroColors.TextSecondary,
-                    )
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = "In-app playback is coming in the next update.",
-                    fontSize = 13.sp,
-                    color = NitroColors.TextMuted,
-                )
-                Spacer(modifier = Modifier.height(18.dp))
-                Button(
-                    onClick = {
-                        val url = mediaPayload.url
-                        externalMediaSheet = null
-                        openExternalHttpsUrl(url)
-                    },
-                    enabled = isSafeExternalHttpsUrl(mediaPayload.url),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NitroColors.TwitchPurplePrimary,
-                        contentColor = Color.White,
-                    ),
-                    shape = CircleShape,
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Open in browser", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                TextButton(
-                    onClick = { externalMediaSheet = null },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Close", color = NitroColors.TextSecondary, fontWeight = FontWeight.Medium)
                 }
             }
         }
@@ -1448,6 +1403,55 @@ private fun ChannelVideoListCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@Composable
+private fun ChannelClipPeriodFilterRow(
+    activePeriod: ClipPeriodFilter,
+    onSelectPeriod: (ClipPeriodFilter) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ClipPeriodFilter.entries.forEach { period ->
+            val selected = period == activePeriod
+            val interaction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .pressScale(interaction)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) NitroColors.TwitchPurplePrimary else NitroColors.ChipSurface,
+                    )
+                    .then(
+                        if (!selected) {
+                            Modifier.border(0.5.dp, NitroColors.HairlineStrong, CircleShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        onClick = { onSelectPeriod(period) },
+                    )
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = period.label,
+                    color = if (selected) Color.White else NitroColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -2129,16 +2133,3 @@ private fun ChannelScheduleSkeletonList() {
         }
     }
 }
-
-private fun buildVideoMetaSubtitle(video: ChannelVideoUi): String = buildList {
-    add(formatMediaDuration(video.lengthSeconds))
-    add("${formatViewerCount(video.viewCount)} views")
-    val rel = formatRelativeDate(video.createdAt)
-    if (rel.isNotBlank()) add(rel)
-}.joinToString(" · ")
-
-private fun buildClipMetaSubtitle(clip: ChannelClipUi): String = buildList {
-    add(formatMediaDuration(clip.durationSeconds.toLong()))
-    add("${formatViewerCount(clip.viewCount)} views")
-    if (!clip.curatorName.isNullOrBlank()) add("Clipped by ${clip.curatorName}")
-}.joinToString(" · ")
