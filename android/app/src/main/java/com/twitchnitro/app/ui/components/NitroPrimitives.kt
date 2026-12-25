@@ -1,7 +1,6 @@
 package com.twitchnitro.app.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,7 +25,9 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -36,12 +37,13 @@ import com.twitchnitro.app.ui.theme.NitroColors
 import com.twitchnitro.app.ui.theme.NitroMotion
 import java.util.Locale
 
-/** Subtle 0.97 press scale on GPU graphicsLayer (emil-design-eng). */
+/** Subtle 0.97 spatial-spring press scale on GPU graphicsLayer (instant snap if Reduce Motion). */
 fun Modifier.pressScale(interactionSource: MutableInteractionSource): Modifier = composed {
+    val reduceMotion = NitroMotion.rememberReduceMotionEnabled()
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = tween(durationMillis = NitroMotion.PressMs, easing = NitroMotion.EaseOut),
+        targetValue = if (pressed && !reduceMotion) NitroMotion.PressScale else 1f,
+        animationSpec = NitroMotion.fastSpatialSpec(reduceMotion),
         label = "pressScale",
     )
     graphicsLayer {
@@ -137,6 +139,7 @@ fun FollowToggleButton(
     modifier: Modifier = Modifier,
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val haptic = LocalHapticFeedback.current
     val bgColor = if (isFollowing) NitroColors.ChipSurface else NitroColors.TwitchPurplePrimary
     val contentColor = if (isFollowing) NitroColors.TextPrimary else Color.White
     val borderModifier = if (isFollowing) {
@@ -152,7 +155,10 @@ fun FollowToggleButton(
             .clip(CircleShape)
             .background(bgColor)
             .then(borderModifier)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .clickable(interactionSource = interaction, indication = null) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .padding(horizontal = 13.dp),
         contentAlignment = Alignment.Center,
     ) {

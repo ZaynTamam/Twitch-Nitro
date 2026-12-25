@@ -1,6 +1,7 @@
 package com.twitchnitro.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -49,13 +50,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,7 +78,9 @@ import com.twitchnitro.app.ui.components.LiveDot
 import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
+import com.twitchnitro.app.ui.components.pressScale
 import com.twitchnitro.app.ui.theme.NitroColors
+import com.twitchnitro.app.ui.theme.NitroMotion
 
 /**
  * Official Twitch Browse screen:
@@ -325,25 +335,11 @@ fun BrowseScreen(
             }
 
             else -> {
-                // Left-aligned Browse Tabs: Categories (default) | Live Channels
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                ) {
-                    BrowseUnderlineTab(
-                        label = "Categories",
-                        selected = state.activeBrowseTab == BrowseTab.Categories,
-                        onClick = { onSelectBrowseTab(BrowseTab.Categories) },
-                    )
-                    BrowseUnderlineTab(
-                        label = "Live Channels",
-                        selected = state.activeBrowseTab == BrowseTab.LiveChannels,
-                        onClick = { onSelectBrowseTab(BrowseTab.LiveChannels) },
-                    )
-                }
+                // Left-aligned Browse Tabs with smooth spatial-spring sliding indicator
+                TwitchBrowseTabsBar(
+                    activeTab = state.activeBrowseTab,
+                    onSelectTab = onSelectBrowseTab,
+                )
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when (state.activeBrowseTab) {
@@ -492,17 +488,86 @@ fun BrowseScreen(
 }
 
 @Composable
+private fun TwitchBrowseTabsBar(
+    activeTab: BrowseTab,
+    onSelectTab: (BrowseTab) -> Unit,
+) {
+    val reduceMotion = NitroMotion.rememberReduceMotionEnabled()
+    val density = LocalDensity.current
+    var catX by remember { mutableFloatStateOf(0f) }
+    var catWidth by remember { mutableFloatStateOf(0f) }
+    var liveX by remember { mutableFloatStateOf(0f) }
+    var liveWidth by remember { mutableFloatStateOf(0f) }
+
+    val targetX = if (activeTab == BrowseTab.Categories) catX else liveX
+    val targetWidth = if (activeTab == BrowseTab.Categories) catWidth else liveWidth
+    val animatedX by animateFloatAsState(
+        targetValue = targetX,
+        animationSpec = NitroMotion.fastSpatialSpec(reduceMotion),
+        label = "browseTabIndicatorX",
+    )
+    val animatedWidth by animateFloatAsState(
+        targetValue = targetWidth,
+        animationSpec = NitroMotion.fastSpatialSpec(reduceMotion),
+        label = "browseTabIndicatorW",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            BrowseUnderlineTab(
+                label = "Categories",
+                selected = activeTab == BrowseTab.Categories,
+                onClick = { onSelectTab(BrowseTab.Categories) },
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    catX = coords.positionInParent().x
+                    catWidth = coords.size.width.toFloat()
+                },
+            )
+            BrowseUnderlineTab(
+                label = "Live Channels",
+                selected = activeTab == BrowseTab.LiveChannels,
+                onClick = { onSelectTab(BrowseTab.LiveChannels) },
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    liveX = coords.positionInParent().x
+                    liveWidth = coords.size.width.toFloat()
+                },
+            )
+        }
+        Box(modifier = Modifier.fillMaxWidth().height(2.5.dp)) {
+            if (animatedWidth > 0f) {
+                Box(
+                    modifier = Modifier
+                        .width(with(density) { animatedWidth.toDp() })
+                        .height(2.5.dp)
+                        .graphicsLayer { translationX = animatedX }
+                        .clip(RoundedCornerShape(1.5.dp))
+                        .background(NitroColors.TwitchPurpleUnderline),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun BrowseUnderlineTab(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    Column(
-        modifier = Modifier
+    Box(
+        modifier = modifier
             .width(IntrinsicSize.Max)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
@@ -510,13 +575,6 @@ private fun BrowseUnderlineTab(
             fontSize = 15.5.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.5.dp)
-                .clip(RoundedCornerShape(1.5.dp))
-                .background(if (selected) NitroColors.TwitchPurpleUnderline else Color.Transparent),
         )
     }
 }
@@ -618,6 +676,7 @@ private fun BrowseLanguageFilterRow(
             val interaction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
+                    .pressScale(interaction)
                     .height(32.dp)
                     .clip(CircleShape)
                     .background(if (isSelected) Color.White else NitroColors.ChipSurface)

@@ -12,20 +12,31 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.AnchoredDraggableDefaults
+import androidx.compose.foundation.gestures.AnchoredDraggableState
+import androidx.compose.foundation.gestures.DraggableAnchors
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.anchoredDraggable
+import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.snapTo
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -33,8 +44,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -53,6 +66,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -73,26 +87,36 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -101,6 +125,11 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.ContentFrame
+import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.NavigationEventTransitionState
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import com.twitchnitro.app.data.ChatFontSizePreset
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.player.SleepTimerController
@@ -117,24 +146,61 @@ import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
 import com.twitchnitro.app.ui.theme.NitroColors
 import com.twitchnitro.app.ui.theme.NitroMotion
+import com.twitchnitro.app.ui.theme.miniPlayerControlsAlpha
+import com.twitchnitro.app.ui.theme.playerBodyAlpha
+import com.twitchnitro.app.ui.theme.playerCornerRadiusDp
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+
+enum class PlayerSheetAnchor {
+    Expanded,
+    Collapsed,
+}
 
 private enum class GestureOverlayKind { Brightness, Volume }
 private enum class ActiveStageGesture { None, Brightness, Volume, Minimize, Pinch, Ignored }
 
+val MiniPlayerOverlayHeight = 68.dp
+private val MiniPlayerThumbWidth = 96.dp
+private val MiniPlayerThumbHeight = 54.dp
+private val MiniPlayerThumbStartPad = 10.dp
+private val MiniPlayerThumbTopPad = 7.dp
+
+private data class VideoStageSlotParams(
+    val state: PlayerScreenUiState,
+    val isLandscape: Boolean,
+    val isPipMode: Boolean,
+    val showHud: Boolean,
+    val isLocked: Boolean,
+    val showUnlockPill: Boolean,
+    val aspectMode: VideoAspectRatioMode,
+    val aspectToastLabel: String?,
+    val gesturesEnabled: Boolean,
+    val modifier: Modifier,
+)
+
 @OptIn(UnstableApi::class)
 @Composable
-fun PlayerScreen(
+fun PersistentPlayerOverlay(
     state: PlayerScreenUiState,
+    dragState: AnchoredDraggableState<PlayerSheetAnchor>,
+    predictiveBackProgress: Animatable<Float, *>,
+    bottomBarHeightPx: Float,
+    maxCollapseOffsetPx: Float,
+    onUpdateMaxCollapseOffset: (Float) -> Unit,
     avatarUrl: String = "",
     isPartner: Boolean = false,
     isFollowing: Boolean = false,
     onToggleFollow: (() -> Unit)? = null,
     playerEngine: VideoPlayerEngine,
     isInPipMode: Boolean,
-    onBack: () -> Unit,
+    onCollapse: () -> Unit,
+    onExpand: () -> Unit,
+    onCloseStream: () -> Unit,
     onRetryStream: () -> Unit,
     onReloadLiveEdge: () -> Boolean = { false },
     onSelectQuality: (QualityOption) -> Unit,
@@ -156,6 +222,11 @@ fun PlayerScreen(
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val currentView = LocalView.current
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val reduceMotion = NitroMotion.rememberReduceMotionEnabled()
+    val scope = rememberCoroutineScope()
+
     var showHud by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
     var showUnlockPill by remember { mutableStateOf(false) }
@@ -165,16 +236,48 @@ fun PlayerScreen(
     var aspectToastSeq by remember { mutableIntStateOf(0) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var dragHapticArmed by remember { mutableStateOf(false) }
 
     val initialBrightness = remember(currentView) {
         (currentView.context as? Activity)?.window?.attributes?.screenBrightness
             ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
     }
 
+    val isExpandedSettled by remember(dragState) {
+        derivedStateOf {
+            dragState.settledValue == PlayerSheetAnchor.Expanded &&
+                dragState.targetValue == PlayerSheetAnchor.Expanded &&
+                !dragState.isAnimationRunning
+        }
+    }
+    val isMiniBarDragEnabled by remember(dragState) {
+        derivedStateOf {
+            dragState.settledValue == PlayerSheetAnchor.Collapsed
+        }
+    }
+    val isBodyMounted by remember(dragState, maxCollapseOffsetPx) {
+        derivedStateOf {
+            if (isLandscape || isInPipMode) {
+                true
+            } else {
+                val offset = dragState.offset
+                val progress = if (offset.isNaN() || maxCollapseOffsetPx <= 0f) {
+                    if (dragState.currentValue == PlayerSheetAnchor.Expanded) 1f else 0f
+                } else {
+                    (1f - (offset / maxCollapseOffsetPx)).coerceIn(0f, 1f)
+                }
+                dragState.currentValue == PlayerSheetAnchor.Expanded ||
+                    dragState.targetValue == PlayerSheetAnchor.Expanded ||
+                    progress > 0.02f
+            }
+        }
+    }
+
     val applyAspectMode: (VideoAspectRatioMode) -> Unit = { nextMode ->
         aspectMode = nextMode
         aspectToastLabel = nextMode.label
         aspectToastSeq += 1
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
 
     LaunchedEffect(isLandscape) {
@@ -196,14 +299,107 @@ fun PlayerScreen(
         }
     }
 
+    // Reset brightness & lock cleanly whenever collapsing to MiniPlayerBar.
+    LaunchedEffect(isBodyMounted) {
+        if (!isBodyMounted) {
+            isLocked = false
+            showUnlockPill = false
+            aspectMode = VideoAspectRatioMode.Fit
+            val window = (currentView.context as? Activity)?.window
+            if (window != null) {
+                val lp = window.attributes
+                if (lp.screenBrightness != initialBrightness) {
+                    lp.screenBrightness = initialBrightness
+                    window.attributes = lp
+                }
+            }
+        }
+    }
+
+    // Arm selective haptic whenever user actively drags the sheet via anchoredDraggable or VideoStage.
+    LaunchedEffect(dragState) {
+        snapshotFlow { dragState.offset to dragState.isAnimationRunning }
+            .distinctUntilChanged()
+            .collect { (offset, isAnimating) ->
+                if (!isAnimating && !offset.isNaN() && maxCollapseOffsetPx > 0f &&
+                    offset > 12f && offset < (maxCollapseOffsetPx - 12f)
+                ) {
+                    dragHapticArmed = true
+                }
+            }
+    }
+
+    // Selective haptic when sheet snaps into Collapsed or Expanded after a user drag.
+    LaunchedEffect(dragState) {
+        snapshotFlow { dragState.settledValue }
+            .distinctUntilChanged()
+            .drop(1)
+            .collect {
+                if (dragHapticArmed) {
+                    dragHapticArmed = false
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+            }
+    }
+
+    // Predictive Back via non-deprecated NavigationBackHandler (androidx.navigationevent.compose 1.1.1)
+    val isPredictiveBackEnabled = isBodyMounted && !isLandscape && !isLocked && !isInPipMode
+    val navEventState = rememberNavigationEventState(currentInfo = NavigationEventInfo.None)
+    NavigationBackHandler(
+        state = navEventState,
+        isBackEnabled = isPredictiveBackEnabled,
+        onBackCancelled = {
+            scope.launch {
+                if (reduceMotion) {
+                    predictiveBackProgress.snapTo(0f)
+                } else {
+                    predictiveBackProgress.animateTo(0f, NitroMotion.defaultSpatialSpec(false))
+                }
+            }
+        },
+        onBackCompleted = {
+            scope.launch {
+                if (reduceMotion) {
+                    dragState.snapTo(PlayerSheetAnchor.Collapsed)
+                    predictiveBackProgress.snapTo(0f)
+                } else {
+                    // Preserve visual continuity from the pulled predictive-back position into spring collapse.
+                    val pb = predictiveBackProgress.value
+                    if (pb > 0f && maxCollapseOffsetPx > 0f) {
+                        val currentOffset = dragState.offset.takeIf { !it.isNaN() } ?: 0f
+                        val pulledOffset = (currentOffset + maxCollapseOffsetPx * (0.35f * pb))
+                            .coerceIn(0f, maxCollapseOffsetPx)
+                        dragState.dispatchRawDelta(pulledOffset - currentOffset)
+                    }
+                    predictiveBackProgress.snapTo(0f)
+                    dragState.animateTo(PlayerSheetAnchor.Collapsed, NitroMotion.defaultSpatialSpec(false))
+                }
+            }
+        },
+    )
+    LaunchedEffect(navEventState) {
+        snapshotFlow { navEventState.transitionState }.collect { transition ->
+            if (transition is NavigationEventTransitionState.InProgress) {
+                predictiveBackProgress.snapTo(transition.latestEvent.progress.coerceIn(0f, 1f))
+            }
+        }
+    }
+
     BackHandler(enabled = isLandscape && !isInPipMode) {
         isLocked = false
         showUnlockPill = false
         onExitFullscreen()
     }
 
-    DisposableEffect(currentView, state.playback.isPlaying) {
-        currentView.keepScreenOn = state.playback.isPlaying
+    BackHandler(enabled = isBodyMounted && !isLandscape && isLocked && !isInPipMode) {
+        isLocked = false
+        showUnlockPill = false
+        showHud = true
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    DisposableEffect(currentView, state.playback.isPlaying, isBodyMounted) {
+        currentView.keepScreenOn = state.playback.isPlaying && isBodyMounted
         onDispose { currentView.keepScreenOn = false }
     }
 
@@ -240,29 +436,155 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(showHud, isLocked, state.playback.isPlaying) {
-        if (showHud && !isLocked && state.playback.isPlaying) {
+    LaunchedEffect(showHud, isLocked, state.playback.isPlaying, isExpandedSettled) {
+        if (showHud && !isLocked && state.playback.isPlaying && isExpandedSettled) {
             delay(3_500L)
             showHud = false
         }
     }
 
-    if (isInPipMode) {
-        Box(
-            modifier = Modifier.fillMaxSize().background(NitroColors.CanvasBlack),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (state.playback.isAudioOnly) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                    contentDescription = "Audio only",
-                    tint = NitroColors.TextMuted,
-                    modifier = Modifier.size(28.dp),
-                )
+    val effectiveProgress: () -> Float = {
+        val base = if (isLandscape || isInPipMode) {
+            1f
+        } else {
+            val offset = dragState.offset
+            if (offset.isNaN() || maxCollapseOffsetPx <= 0f) {
+                if (dragState.currentValue == PlayerSheetAnchor.Expanded) 1f else 0f
             } else {
-                Media3VideoSurface(playerEngine = playerEngine, modifier = Modifier.fillMaxSize())
+                (1f - (offset / maxCollapseOffsetPx)).coerceIn(0f, 1f)
             }
         }
+        val pb = predictiveBackProgress.value
+        if (pb > 0f && base > 0f && !isLandscape && !isInPipMode) {
+            (base * (1f - 0.35f * pb)).coerceIn(0f, 1f)
+        } else {
+            base
+        }
+    }
+
+    val settleFromDrag: (Float) -> Unit = { velocityY ->
+        dragHapticArmed = true
+        val offset = dragState.offset
+        val target = when {
+            velocityY > 650f -> PlayerSheetAnchor.Collapsed
+            velocityY < -650f -> PlayerSheetAnchor.Expanded
+            !offset.isNaN() && maxCollapseOffsetPx > 0f && offset >= maxCollapseOffsetPx * 0.35f ->
+                PlayerSheetAnchor.Collapsed
+            else -> PlayerSheetAnchor.Expanded
+        }
+        scope.launch {
+            if (reduceMotion) {
+                dragState.snapTo(target)
+            } else {
+                dragState.animateTo(target, NitroMotion.defaultSpatialSpec(false))
+            }
+        }
+    }
+
+    val flingBehavior = AnchoredDraggableDefaults.flingBehavior(
+        state = dragState,
+        positionalThreshold = { distance -> distance * 0.35f },
+        animationSpec = NitroMotion.defaultSpatialSpec(reduceMotion),
+    )
+
+    // Single persistent VideoStage kept alive via movableContentOf across Expanded, Collapsed, Landscape, and PiP.
+    val persistentVideoStage = remember(playerEngine) {
+        movableContentOf<VideoStageSlotParams> { params ->
+            if (params.isPipMode) {
+                Box(
+                    modifier = params.modifier.background(NitroColors.CanvasBlack),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (params.state.playback.isAudioOnly) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                            contentDescription = "Audio only",
+                            tint = NitroColors.TextMuted,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    } else {
+                        Media3VideoSurface(playerEngine = playerEngine, modifier = Modifier.fillMaxSize())
+                    }
+                }
+            } else {
+                VideoStage(
+                    state = params.state,
+                    playerEngine = playerEngine,
+                    isLandscape = params.isLandscape,
+                    showHud = params.showHud,
+                    isLocked = params.isLocked,
+                    showUnlockPill = params.showUnlockPill,
+                    aspectMode = params.aspectMode,
+                    aspectToastLabel = params.aspectToastLabel,
+                    gesturesEnabled = params.gesturesEnabled,
+                    hudAlphaProvider = {
+                        if (params.isLandscape) 1f else playerBodyAlpha(effectiveProgress())
+                    },
+                    onStageTap = {
+                        if (params.isLocked) {
+                            showUnlockPill = !showUnlockPill
+                            if (showUnlockPill) unlockPillSeq += 1
+                        } else {
+                            showHud = !showHud
+                        }
+                    },
+                    onLockScreen = {
+                        isLocked = true
+                        showHud = false
+                        showUnlockPill = true
+                        unlockPillSeq += 1
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    },
+                    onUnlockScreen = {
+                        isLocked = false
+                        showUnlockPill = false
+                        showHud = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    },
+                    onCycleAspectMode = { applyAspectMode(params.aspectMode.next()) },
+                    onPinchZoom = { zoomToFill ->
+                        val target = if (zoomToFill) VideoAspectRatioMode.Fill else VideoAspectRatioMode.Fit
+                        if (params.aspectMode != target) {
+                            applyAspectMode(target)
+                        }
+                    },
+                    onBack = if (params.isLandscape) onExitFullscreen else onCollapse,
+                    onSheetDragDelta = { dragY ->
+                        dragHapticArmed = true
+                        dragState.dispatchRawDelta(dragY)
+                    },
+                    onSheetDragEnd = settleFromDrag,
+                    onRetry = onRetryStream,
+                    onReloadLiveEdge = onReloadLiveEdge,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onToggleMute = onToggleMute,
+                    onOpenQuality = { showQualitySheet = true },
+                    onOpenSleepTimer = { showSleepTimerSheet = true },
+                    onShare = { shareStreamLink(context, params.state.channelLogin) },
+                    onToggleFullscreen = onToggleFullscreen,
+                    onEnterPip = onEnterPip,
+                    onToggleSideChat = onToggleSideChat,
+                    modifier = params.modifier,
+                )
+            }
+        }
+    }
+
+    if (isInPipMode) {
+        persistentVideoStage(
+            VideoStageSlotParams(
+                state = state,
+                isLandscape = false,
+                isPipMode = true,
+                showHud = false,
+                isLocked = false,
+                showUnlockPill = false,
+                aspectMode = VideoAspectRatioMode.Fit,
+                aspectToastLabel = null,
+                gesturesEnabled = false,
+                modifier = Modifier.fillMaxSize(),
+            ),
+        )
         return
     }
 
@@ -273,54 +595,19 @@ fun PlayerScreen(
                 .background(NitroColors.CanvasBlack)
                 .displayCutoutPadding(),
         ) {
-            VideoStage(
-                state = state,
-                playerEngine = playerEngine,
-                isLandscape = true,
-                showHud = showHud,
-                isLocked = isLocked,
-                showUnlockPill = showUnlockPill,
-                aspectMode = aspectMode,
-                aspectToastLabel = aspectToastLabel,
-                onStageTap = {
-                    if (isLocked) {
-                        showUnlockPill = !showUnlockPill
-                        if (showUnlockPill) unlockPillSeq += 1
-                    } else {
-                        showHud = !showHud
-                    }
-                },
-                onLockScreen = {
-                    isLocked = true
-                    showHud = false
-                    showUnlockPill = true
-                    unlockPillSeq += 1
-                },
-                onUnlockScreen = {
-                    isLocked = false
-                    showUnlockPill = false
-                    showHud = true
-                },
-                onCycleAspectMode = { applyAspectMode(aspectMode.next()) },
-                onPinchZoom = { zoomToFill ->
-                    val target = if (zoomToFill) VideoAspectRatioMode.Fill else VideoAspectRatioMode.Fit
-                    if (aspectMode != target) {
-                        applyAspectMode(target)
-                    }
-                },
-                onBack = onExitFullscreen,
-                onMinimize = onBack,
-                onRetry = onRetryStream,
-                onReloadLiveEdge = onReloadLiveEdge,
-                onTogglePlayPause = onTogglePlayPause,
-                onToggleMute = onToggleMute,
-                onOpenQuality = { showQualitySheet = true },
-                onOpenSleepTimer = { showSleepTimerSheet = true },
-                onShare = { shareStreamLink(context, state.channelLogin) },
-                onToggleFullscreen = onToggleFullscreen,
-                onEnterPip = onEnterPip,
-                onToggleSideChat = onToggleSideChat,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
+            persistentVideoStage(
+                VideoStageSlotParams(
+                    state = state,
+                    isLandscape = true,
+                    isPipMode = false,
+                    showHud = showHud,
+                    isLocked = isLocked,
+                    showUnlockPill = showUnlockPill,
+                    aspectMode = aspectMode,
+                    aspectToastLabel = aspectToastLabel,
+                    gesturesEnabled = true,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                ),
             )
             if (state.showSideChatInLandscape) {
                 VerticalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
@@ -343,92 +630,246 @@ fun PlayerScreen(
             }
         }
     } else {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(NitroColors.Background)
-                .statusBarsPadding(),
-        ) {
-            VideoStage(
-                state = state,
-                playerEngine = playerEngine,
-                isLandscape = false,
-                showHud = showHud,
-                isLocked = isLocked,
-                showUnlockPill = showUnlockPill,
-                aspectMode = aspectMode,
-                aspectToastLabel = aspectToastLabel,
-                onStageTap = {
-                    if (isLocked) {
-                        showUnlockPill = !showUnlockPill
-                        if (showUnlockPill) unlockPillSeq += 1
-                    } else {
-                        showHud = !showHud
+        val statusBarTopPx = with(density) {
+            WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx()
+        }
+        val miniBarHeightPx = with(density) { MiniPlayerOverlayHeight.toPx() }
+        val miniThumbWidthPx = with(density) { MiniPlayerThumbWidth.toPx() }
+        val miniThumbStartPx = with(density) { MiniPlayerThumbStartPad.toPx() }
+        val miniThumbTopPadPx = with(density) { MiniPlayerThumbTopPad.toPx() }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val fullWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+            val fullHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+            val fullVideoHeightPx = fullWidthPx * 9f / 16f
+            val miniBarTopY = (fullHeightPx - bottomBarHeightPx - miniBarHeightPx).coerceAtLeast(statusBarTopPx)
+            val computedMaxCollapse = (miniBarTopY - statusBarTopPx).coerceAtLeast(1f)
+
+            LaunchedEffect(computedMaxCollapse) {
+                onUpdateMaxCollapseOffset(computedMaxCollapse)
+                dragState.updateAnchors(
+                    DraggableAnchors {
+                        PlayerSheetAnchor.Expanded at 0f
+                        PlayerSheetAnchor.Collapsed at computedMaxCollapse
+                    },
+                )
+            }
+
+            // 1. Full-screen Player backdrop + StreamMetaStrip + ChatPanel (mounted only when Expanded or dragging)
+            // Backdrop stays opaque until body text has already faded out (p = 0.72f) to prevent ghosted text over feed.
+            if (isBodyMounted) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .offset {
+                            val p = effectiveProgress()
+                            IntOffset(0, ((1f - p) * computedMaxCollapse).roundToInt())
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val p = effectiveProgress()
+                                alpha = ((p - 0.50f) / 0.25f).coerceIn(0f, 1f)
+                            }
+                            .background(NitroColors.Background),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = playerBodyAlpha(effectiveProgress())
+                            }
+                            .statusBarsPadding(),
+                    ) {
+                        // Reserve exact 16:9 space occupied by the persistent GPU-transformed VideoStage above.
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f),
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .anchoredDraggable(
+                                    state = dragState,
+                                    orientation = Orientation.Vertical,
+                                    enabled = !isLocked,
+                                    flingBehavior = flingBehavior,
+                                ),
+                        ) {
+                            StreamMetaStrip(
+                                channelLogin = state.channelLogin,
+                                displayName = state.displayName,
+                                avatarUrl = avatarUrl,
+                                isPartner = isPartner,
+                                title = state.title,
+                                viewerCount = state.viewerCount,
+                                isFollowing = isFollowing,
+                                onToggleFollow = onToggleFollow,
+                            )
+                        }
+
+                        HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+
+                        ChatPanel(
+                            messages = state.messages,
+                            connectionState = state.chatState,
+                            roomState = state.roomState,
+                            chatSettings = state.chatSettings,
+                            canSend = state.canSendChat,
+                            composerText = state.composerText,
+                            chatError = state.chatError,
+                            onComposerTextChange = onComposerTextChange,
+                            onSend = onSendChat,
+                            onOpenLogin = onOpenLogin,
+                            onSelectFontSize = onSelectChatFontSize,
+                            onToggleTimestamps = onToggleChatTimestamps,
+                            onToggleAnimateEmotes = onToggleChatAnimateEmotes,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
                     }
-                },
-                onLockScreen = {
-                    isLocked = true
-                    showHud = false
-                    showUnlockPill = true
-                    unlockPillSeq += 1
-                },
-                onUnlockScreen = {
-                    isLocked = false
-                    showUnlockPill = false
-                    showHud = true
-                },
-                onCycleAspectMode = { applyAspectMode(aspectMode.next()) },
-                onPinchZoom = { zoomToFill ->
-                    val target = if (zoomToFill) VideoAspectRatioMode.Fill else VideoAspectRatioMode.Fit
-                    if (aspectMode != target) {
-                        applyAspectMode(target)
-                    }
-                },
-                onBack = onBack,
-                onMinimize = onBack,
-                onRetry = onRetryStream,
-                onReloadLiveEdge = onReloadLiveEdge,
-                onTogglePlayPause = onTogglePlayPause,
-                onToggleMute = onToggleMute,
-                onOpenQuality = { showQualitySheet = true },
-                onOpenSleepTimer = { showSleepTimerSheet = true },
-                onShare = { shareStreamLink(context, state.channelLogin) },
-                onToggleFullscreen = onToggleFullscreen,
-                onEnterPip = onEnterPip,
-                onToggleSideChat = onToggleSideChat,
+                }
+            }
+
+            // 2. Docked MiniPlayerBar chrome: fixed at the bottom dock so anchoredDraggable coordinates stay rock-solid
+            //    throughout an upward expand drag; text row shifts right with the shrinking video edge (zero overlap).
+            val minScale = (miniThumbWidthPx / fullWidthPx).coerceIn(0.15f, 1f)
+            val collapsedVideoTopY = miniBarTopY + miniThumbTopPadPx
+            val collapsedVideoHeightRatio = (with(density) { MiniPlayerThumbHeight.toPx() } / fullVideoHeightPx)
+                .coerceIn(0.15f, 1f)
+            val targetMinScale = (minScale + collapsedVideoHeightRatio) / 2f
+
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f),
-            )
+                    .height(MiniPlayerOverlayHeight)
+                    .offset {
+                        IntOffset(0, miniBarTopY.roundToInt())
+                    }
+                    .graphicsLayer {
+                        val p = effectiveProgress()
+                        alpha = miniPlayerControlsAlpha(p)
+                    }
+                    .anchoredDraggable(
+                        state = dragState,
+                        orientation = Orientation.Vertical,
+                        enabled = isMiniBarDragEnabled && !isLocked,
+                        flingBehavior = flingBehavior,
+                    )
+                    .then(
+                        if (isMiniBarDragEnabled) {
+                            Modifier.clickable(onClick = onExpand)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .background(NitroColors.Surface),
+            ) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = NitroColors.Hairline,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = MiniPlayerThumbStartPad + MiniPlayerThumbWidth + 10.dp,
+                            end = 4.dp,
+                        )
+                        .graphicsLayer {
+                            val p = effectiveProgress()
+                            val currentScale = targetMinScale + (1f - targetMinScale) * p
+                            val currentVideoWidthPx = fullWidthPx * currentScale
+                            translationX = (currentVideoWidthPx - miniThumbWidthPx).coerceAtLeast(0f)
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            LiveDot(size = 5.dp)
+                            Text(
+                                text = state.displayName.ifBlank { state.channelLogin },
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (state.title.isNotBlank()) {
+                            Text(
+                                text = state.title,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                color = NitroColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    IconButton(onClick = onTogglePlayPause) {
+                        Icon(
+                            imageVector = if (state.playback.isPlaying) {
+                                Icons.Rounded.Pause
+                            } else {
+                                Icons.Rounded.PlayArrow
+                            },
+                            contentDescription = if (state.playback.isPlaying) "Pause" else "Play",
+                            tint = NitroColors.TextPrimary,
+                        )
+                    }
+                    IconButton(onClick = onCloseStream) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Stop stream",
+                            tint = NitroColors.TextSecondary,
+                        )
+                    }
+                }
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = NitroColors.Hairline,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            }
 
-            StreamMetaStrip(
-                channelLogin = state.channelLogin,
-                displayName = state.displayName,
-                avatarUrl = avatarUrl,
-                isPartner = isPartner,
-                title = state.title,
-                viewerCount = state.viewerCount,
-                isFollowing = isFollowing,
-                onToggleFollow = onToggleFollow,
-            )
+            // 3. Single persistent VideoStage: GPU scale + translation + rounded corner clip (0 recomposition/frame)
 
-            HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
-
-            ChatPanel(
-                messages = state.messages,
-                connectionState = state.chatState,
-                roomState = state.roomState,
-                chatSettings = state.chatSettings,
-                canSend = state.canSendChat,
-                composerText = state.composerText,
-                chatError = state.chatError,
-                onComposerTextChange = onComposerTextChange,
-                onSend = onSendChat,
-                onOpenLogin = onOpenLogin,
-                onSelectFontSize = onSelectChatFontSize,
-                onToggleTimestamps = onToggleChatTimestamps,
-                onToggleAnimateEmotes = onToggleChatAnimateEmotes,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+            persistentVideoStage(
+                VideoStageSlotParams(
+                    state = state,
+                    isLandscape = false,
+                    isPipMode = false,
+                    showHud = showHud && isExpandedSettled,
+                    isLocked = isLocked,
+                    showUnlockPill = showUnlockPill && isExpandedSettled,
+                    aspectMode = aspectMode,
+                    aspectToastLabel = aspectToastLabel,
+                    gesturesEnabled = isExpandedSettled,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .graphicsLayer {
+                            val p = effectiveProgress()
+                            val s = targetMinScale + (1f - targetMinScale) * p
+                            transformOrigin = TransformOrigin(0f, 0f)
+                            scaleX = s
+                            scaleY = s
+                            translationX = miniThumbStartPx * (1f - p)
+                            translationY = collapsedVideoTopY + (statusBarTopPx - collapsedVideoTopY) * p
+                            val cornerDp = playerCornerRadiusDp(p)
+                            if (cornerDp > 0.05f) {
+                                shape = RoundedCornerShape((cornerDp / s).dp)
+                                clip = true
+                            } else {
+                                clip = false
+                            }
+                        },
+                ),
             )
         }
     }
@@ -472,6 +913,7 @@ fun Media3VideoSurface(
     if (player != null) {
         ContentFrame(
             player = player,
+            surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
             keepContentOnReset = false,
             contentScale = contentScale,
             modifier = modifier,
@@ -489,13 +931,16 @@ private fun VideoStage(
     showUnlockPill: Boolean,
     aspectMode: VideoAspectRatioMode,
     aspectToastLabel: String?,
+    gesturesEnabled: Boolean = true,
+    hudAlphaProvider: () -> Float = { 1f },
     onStageTap: () -> Unit,
     onLockScreen: () -> Unit,
     onUnlockScreen: () -> Unit,
     onCycleAspectMode: () -> Unit,
     onPinchZoom: (Boolean) -> Unit,
     onBack: () -> Unit,
-    onMinimize: () -> Unit,
+    onSheetDragDelta: (Float) -> Unit,
+    onSheetDragEnd: (Float) -> Unit,
     onRetry: () -> Unit,
     onReloadLiveEdge: () -> Boolean,
     onTogglePlayPause: () -> Unit,
@@ -517,9 +962,11 @@ private fun VideoStage(
     val latestStageSize by rememberUpdatedState(stageSize)
     val latestIsLocked by rememberUpdatedState(isLocked)
     val latestIsLandscape by rememberUpdatedState(isLandscape)
+    val latestGesturesEnabled by rememberUpdatedState(gesturesEnabled)
     val latestOnStageTap by rememberUpdatedState(onStageTap)
     val latestOnPinchZoom by rememberUpdatedState(onPinchZoom)
-    val latestOnMinimize by rememberUpdatedState(onMinimize)
+    val latestOnSheetDragDelta by rememberUpdatedState(onSheetDragDelta)
+    val latestOnSheetDragEnd by rememberUpdatedState(onSheetDragEnd)
 
     var gestureOverlay by remember { mutableStateOf<GestureOverlayKind?>(null) }
     var gesturePercent by remember { mutableFloatStateOf(0.5f) }
@@ -551,15 +998,15 @@ private fun VideoStage(
     }
 
     val deadzonePx = with(density) { 28.dp.toPx() }
-    val minimizeThresholdPx = with(density) { 96.dp.toPx() }
 
     Box(
         modifier = modifier
             .background(NitroColors.CanvasBlack)
             .onSizeChanged { stageSize = it }
-            .pointerInput(deadzonePx, minimizeThresholdPx) {
+            .pointerInput(deadzonePx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!latestGesturesEnabled) return@awaitEachGesture
                     val currentSize = latestStageSize
                     val locked = latestIsLocked
                     val landscape = latestIsLandscape
@@ -573,9 +1020,10 @@ private fun VideoStage(
                     var activeMode = ActiveStageGesture.None
                     var movedBeyondSlop = false
                     var accum = 0.5f
-                    var totalMinimizeDy = 0f
                     var pinchZoom = 1f
                     var pinchCommitted = false
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
 
                     try {
                         while (true) {
@@ -587,11 +1035,9 @@ private fun VideoStage(
                                     if (upChange == null || !upChange.isConsumed) {
                                         latestOnStageTap()
                                     }
-                                } else if (
-                                    activeMode == ActiveStageGesture.Minimize &&
-                                    totalMinimizeDy >= minimizeThresholdPx
-                                ) {
-                                    latestOnMinimize()
+                                } else if (activeMode == ActiveStageGesture.Minimize) {
+                                    val vy = velocityTracker.calculateVelocity().y
+                                    latestOnSheetDragEnd(vy)
                                 }
                                 break
                             }
@@ -608,6 +1054,9 @@ private fun VideoStage(
                             }
 
                             if (pressedChanges.size >= 2) {
+                                if (activeMode == ActiveStageGesture.Minimize) {
+                                    latestOnSheetDragEnd(0f)
+                                }
                                 if (activeMode != ActiveStageGesture.Pinch) {
                                     activeMode = ActiveStageGesture.Pinch
                                     movedBeyondSlop = true
@@ -637,6 +1086,7 @@ private fun VideoStage(
                             }
 
                             val change = pressedChanges.first()
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
                             val dx = change.position.x - down.position.x
                             val dy = change.position.y - down.position.y
 
@@ -716,7 +1166,8 @@ private fun VideoStage(
                                     change.consume()
                                 }
                                 ActiveStageGesture.Minimize -> {
-                                    totalMinimizeDy = dy.coerceAtLeast(0f)
+                                    val dragY = change.position.y - change.previousPosition.y
+                                    latestOnSheetDragDelta(dragY)
                                     change.consume()
                                 }
                                 ActiveStageGesture.None,
@@ -925,12 +1376,14 @@ private fun VideoStage(
             }
         }
 
-        // Official Twitch-styled translucent HUD overlay (ONLY when tapped)
+        // Official Twitch-styled translucent HUD overlay (ONLY when tapped, fades fast during drag)
         AnimatedVisibility(
             visible = isHudVisible,
             enter = fadeIn(tween(NitroMotion.HudEnterMs, easing = NitroMotion.EaseOut)),
             exit = fadeOut(tween(NitroMotion.HudExitMs, easing = NitroMotion.EaseOut)),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = hudAlphaProvider() },
         ) {
             Box(
                 modifier = Modifier

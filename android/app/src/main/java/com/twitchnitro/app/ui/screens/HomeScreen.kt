@@ -49,7 +49,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +60,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,7 +81,9 @@ import com.twitchnitro.app.ui.components.LiveDot
 import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
+import com.twitchnitro.app.ui.components.pressScale
 import com.twitchnitro.app.ui.theme.NitroColors
+import com.twitchnitro.app.ui.theme.NitroMotion
 import kotlin.math.abs
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -329,6 +336,7 @@ private fun CategoryFilterPill(
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
+            .pressScale(interaction)
             .height(32.dp)
             .clip(CircleShape)
             .background(if (selected) Color.White else NitroColors.ChipSurface)
@@ -352,24 +360,68 @@ private fun TwitchHomeTabsBar(
     activeTab: FeedTab,
     onSelectTab: (FeedTab) -> Unit,
 ) {
-    Row(
+    val reduceMotion = NitroMotion.rememberReduceMotionEnabled()
+    val density = LocalDensity.current
+    var followingX by remember { mutableFloatStateOf(0f) }
+    var followingWidth by remember { mutableFloatStateOf(0f) }
+    var liveX by remember { mutableFloatStateOf(0f) }
+    var liveWidth by remember { mutableFloatStateOf(0f) }
+
+    val targetX = if (activeTab == FeedTab.Following) followingX else liveX
+    val targetWidth = if (activeTab == FeedTab.Following) followingWidth else liveWidth
+    val animatedX by animateFloatAsState(
+        targetValue = targetX,
+        animationSpec = NitroMotion.fastSpatialSpec(reduceMotion),
+        label = "homeTabIndicatorX",
+    )
+    val animatedWidth by animateFloatAsState(
+        targetValue = targetWidth,
+        animationSpec = NitroMotion.fastSpatialSpec(reduceMotion),
+        label = "homeTabIndicatorW",
+    )
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(NitroColors.Background)
             .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        HomeUnderlineTab(
-            label = "Following",
-            selected = activeTab == FeedTab.Following,
-            onClick = { onSelectTab(FeedTab.Following) },
-        )
-        HomeUnderlineTab(
-            label = "Live",
-            selected = activeTab == FeedTab.TopLive,
-            onClick = { onSelectTab(FeedTab.TopLive) },
-        )
+        Row(
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            HomeUnderlineTab(
+                label = "Following",
+                selected = activeTab == FeedTab.Following,
+                onClick = { onSelectTab(FeedTab.Following) },
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    followingX = coords.positionInParent().x
+                    followingWidth = coords.size.width.toFloat()
+                },
+            )
+            HomeUnderlineTab(
+                label = "Live",
+                selected = activeTab == FeedTab.TopLive,
+                onClick = { onSelectTab(FeedTab.TopLive) },
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    liveX = coords.positionInParent().x
+                    liveWidth = coords.size.width.toFloat()
+                },
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Box(modifier = Modifier.fillMaxWidth().height(2.dp)) {
+            if (animatedWidth > 0f) {
+                Box(
+                    modifier = Modifier
+                        .width(with(density) { animatedWidth.toDp() })
+                        .height(2.dp)
+                        .graphicsLayer { translationX = animatedX }
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(NitroColors.TextPrimary),
+                )
+            }
+        }
     }
 }
 
@@ -378,14 +430,15 @@ private fun HomeUnderlineTab(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    Column(
-        modifier = Modifier
+    Box(
+        modifier = modifier
             .width(IntrinsicSize.Max)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
@@ -393,14 +446,6 @@ private fun HomeUnderlineTab(
             lineHeight = 24.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = NitroColors.TextPrimary,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.dp)
-                .clip(RoundedCornerShape(1.dp))
-                .background(if (selected) NitroColors.TextPrimary else Color.Transparent),
         )
     }
 }
@@ -431,10 +476,12 @@ internal fun TwitchStreamCard(
         label = "previewCrossfade",
     )
 
+    val cardInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .pressScale(cardInteraction)
+            .clickable(interactionSource = cardInteraction, indication = null, onClick = onClick),
     ) {
         Box(
             modifier = Modifier
