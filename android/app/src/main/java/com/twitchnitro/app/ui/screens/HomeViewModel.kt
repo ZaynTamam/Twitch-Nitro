@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.twitchnitro.app.data.DefaultQualityPref
+import com.twitchnitro.app.data.LivePreviewMode
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.SavedFavoriteChannel
 import com.twitchnitro.app.data.StartTab
@@ -220,6 +221,12 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
     fun setDefaultCellularQuality(pref: DefaultQualityPref) {
         viewModelScope.launch {
             suspendRunCatching { repo.setDefaultCellularQuality(pref) }
+        }
+    }
+
+    fun setLivePreviewMode(mode: LivePreviewMode) {
+        viewModelScope.launch {
+            suspendRunCatching { repo.setLivePreviewMode(mode) }
         }
     }
 

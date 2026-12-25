@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -61,6 +62,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.twitchnitro.app.player.FeedPreviewController
+import com.twitchnitro.app.player.FeedPreviewState
+import com.twitchnitro.app.player.ObserveFeedAutoplayPreview
 import com.twitchnitro.app.ui.components.ChannelAvatar
 import com.twitchnitro.app.ui.components.LiveDot
 import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
@@ -78,6 +82,10 @@ import com.twitchnitro.app.ui.theme.NitroColors
 @Composable
 fun BrowseScreen(
     state: HomeUiState,
+    previewController: FeedPreviewController? = null,
+    previewState: FeedPreviewState = FeedPreviewState(),
+    autoplayPreviewEnabled: Boolean = false,
+    longPressPreviewEnabled: Boolean = false,
     onSelectBrowseTab: (BrowseTab) -> Unit,
     onSelectBrowseLanguage: (BrowseLanguage) -> Unit,
     onRefreshCategories: () -> Unit,
@@ -94,6 +102,25 @@ fun BrowseScreen(
     val hasSearchQuery = state.searchQuery.isNotEmpty()
     val hasSelectedCategory = state.selectedBrowseCategory != null && !hasSearchQuery
     val isSignedOut = state.credentials == null
+    val categoryStreamsListState = rememberLazyListState()
+    val browseLiveListState = rememberLazyListState()
+
+    val isCategoryDetailFeed = hasSelectedCategory && state.categoryStreams.isNotEmpty()
+    val isLiveChannelsFeed = !hasSearchQuery &&
+        !hasSelectedCategory &&
+        state.activeBrowseTab == BrowseTab.LiveChannels &&
+        state.browseLiveChannels.isNotEmpty()
+
+    ObserveFeedAutoplayPreview(
+        listState = if (isCategoryDetailFeed) categoryStreamsListState else browseLiveListState,
+        enabled = autoplayPreviewEnabled && (isCategoryDetailFeed || isLiveChannelsFeed),
+        previewController = previewController,
+        listKey = Triple(
+            state.selectedBrowseCategory,
+            state.activeBrowseTab,
+            state.selectedBrowseLanguage,
+        ),
+    )
 
     // Priority order (innermost/last-composed runs first):
     // 1. Category drill-down -> closes category filter back to Categories grid
@@ -247,6 +274,7 @@ fun BrowseScreen(
 
                             else -> {
                                 LazyColumn(
+                                    state = categoryStreamsListState,
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp),
                                 ) {
@@ -257,6 +285,9 @@ fun BrowseScreen(
                                         val isFollowedLocally = channel.login.lowercase() in state.localFavoriteLogins
                                         TwitchStreamCard(
                                             channel = channel,
+                                            previewController = previewController,
+                                            previewState = previewState,
+                                            longPressPeekEnabled = longPressPreviewEnabled,
                                             isFollowing = isFollowedLocally,
                                             onToggleFollow = if (isSignedOut) {
                                                 {
@@ -404,6 +435,7 @@ fun BrowseScreen(
 
                                         else -> {
                                             LazyColumn(
+                                                state = browseLiveListState,
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp),
                                             ) {
@@ -414,6 +446,9 @@ fun BrowseScreen(
                                                     val isFollowedLocally = channel.login.lowercase() in state.localFavoriteLogins
                                                     TwitchStreamCard(
                                                         channel = channel,
+                                                        previewController = previewController,
+                                                        previewState = previewState,
+                                                        longPressPeekEnabled = longPressPreviewEnabled,
                                                         isFollowing = isFollowedLocally,
                                                         onToggleFollow = if (isSignedOut) {
                                                             {

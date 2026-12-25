@@ -1,7 +1,11 @@
 package com.twitchnitro.app.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.FilterNone
+import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -43,11 +48,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +64,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.twitchnitro.app.data.SavedFavoriteChannel
+import com.twitchnitro.app.player.FeedPreviewController
+import com.twitchnitro.app.player.FeedPreviewState
+import com.twitchnitro.app.player.FeedPreviewTextureSurface
+import com.twitchnitro.app.player.ObserveFeedAutoplayPreview
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.VideoPlayerEngine
 import com.twitchnitro.app.ui.components.ChannelAvatar
@@ -64,11 +77,17 @@ import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
 import com.twitchnitro.app.ui.theme.NitroColors
+import kotlin.math.abs
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     state: HomeUiState,
+    previewController: FeedPreviewController? = null,
+    previewState: FeedPreviewState = FeedPreviewState(),
+    autoplayPreviewEnabled: Boolean = false,
+    longPressPreviewEnabled: Boolean = false,
     onSelectTab: (FeedTab) -> Unit,
     onSelectHomeCategory: (String?) -> Unit,
     onRefresh: () -> Unit,
@@ -91,6 +110,13 @@ fun HomeScreen(
             state.channels.filter { it.gameName == selected }
         }
     }
+
+    ObserveFeedAutoplayPreview(
+        listState = feedListState,
+        enabled = autoplayPreviewEnabled && filteredChannels.isNotEmpty(),
+        previewController = previewController,
+        listKey = state.activeTab to state.selectedHomeCategory,
+    )
 
     Column(
         modifier = modifier
@@ -198,6 +224,9 @@ fun HomeScreen(
                                 val isFollowedLocally = channel.login.lowercase() in state.localFavoriteLogins
                                 TwitchStreamCard(
                                     channel = channel,
+                                    previewController = previewController,
+                                    previewState = previewState,
+                                    longPressPeekEnabled = longPressPreviewEnabled,
                                     isFollowing = isFollowedLocally,
                                     onToggleFollow = if (isSignedOut) {
                                         {
@@ -386,10 +415,22 @@ private fun HomeUnderlineTab(
 @Composable
 internal fun TwitchStreamCard(
     channel: LiveChannelUi,
+    previewController: FeedPreviewController? = null,
+    previewState: FeedPreviewState = FeedPreviewState(),
+    longPressPeekEnabled: Boolean = false,
     isFollowing: Boolean = false,
     onToggleFollow: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val isPreviewTarget = previewController != null &&
+        previewState.activeLogin.equals(channel.login, ignoreCase = true)
+    val isPreviewRendering = isPreviewTarget && previewState.isRenderingFirstFrame
+    val previewAlpha by animateFloatAsState(
+        targetValue = if (isPreviewRendering) 1f else 0f,
+        animationSpec = tween(durationMillis = 200),
+        label = "previewCrossfade",
+    )
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -399,7 +440,54 @@ internal fun TwitchStreamCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1.52f)
-                .background(NitroColors.Surface),
+                .clipToBounds()
+                .background(NitroColors.Surface)
+                .pointerInput(channel.login, previewController, longPressPeekEnabled) {
+                    if (previewController == null || !longPressPeekEnabled) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val touchSlop = viewConfiguration.touchSlop
+                        var cancelledBeforeLongPress = false
+                        val completedBeforeTimeout = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val primary = event.changes.firstOrNull { it.id == down.id }
+                                if (primary == null || !primary.pressed) {
+                                    cancelledBeforeLongPress = true
+                                    return@withTimeoutOrNull true
+                                }
+                                if (
+                                    abs(primary.position.x - down.position.x) > touchSlop ||
+                                    abs(primary.position.y - down.position.y) > touchSlop
+                                ) {
+                                    cancelledBeforeLongPress = true
+                                    return@withTimeoutOrNull true
+                                }
+                            }
+                        }
+                        if (completedBeforeTimeout == null && !cancelledBeforeLongPress) {
+                            previewController.startPreview(channel.login, isLongPress = true)
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val primary = event.changes.firstOrNull { it.id == down.id }
+                                    if (primary == null || !primary.pressed) {
+                                        primary?.consume()
+                                        break
+                                    }
+                                    if (
+                                        abs(primary.position.x - down.position.x) > touchSlop * 2.5f ||
+                                        abs(primary.position.y - down.position.y) > touchSlop * 2.5f
+                                    ) {
+                                        break
+                                    }
+                                }
+                            } finally {
+                                previewController.stopLongPress(channel.login)
+                            }
+                        }
+                    }
+                },
         ) {
             if (channel.thumbnailUrl.isNotBlank()) {
                 AsyncImage(
@@ -407,6 +495,16 @@ internal fun TwitchStreamCard(
                     contentDescription = "${channel.displayName} stream preview",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            if (isPreviewTarget) {
+                FeedPreviewTextureSurface(
+                    previewController = previewController,
+                    playerGeneration = previewState.playerGeneration,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = previewAlpha },
                 )
             }
 
@@ -447,6 +545,26 @@ internal fun TwitchStreamCard(
                     lineHeight = 15.sp,
                     fontWeight = FontWeight.Medium,
                 )
+            }
+
+            // Subtle bottom-right muted icon pill while inline preview video is actively rendering
+            if (isPreviewRendering) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 10.dp, bottom = 10.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0x99000000))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.VolumeOff,
+                        contentDescription = "Preview muted",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
         }
 

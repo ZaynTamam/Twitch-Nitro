@@ -2,6 +2,7 @@ package com.twitchnitro.app
 
 import com.twitchnitro.app.data.AppSettings
 import com.twitchnitro.app.data.DefaultQualityPref
+import com.twitchnitro.app.data.LivePreviewMode
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.PendingPkceState
 import com.twitchnitro.app.data.SavedFavoriteChannel
@@ -15,9 +16,13 @@ import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.player.SleepTimerController
 import com.twitchnitro.app.player.VideoAspectRatioMode
+import com.twitchnitro.app.player.ViewportCardBounds
 import com.twitchnitro.app.player.formatSleepTimerBadgeMinutes
 import com.twitchnitro.app.player.formatSleepTimerCountdown
 import com.twitchnitro.app.player.selectDefaultQuality
+import com.twitchnitro.app.player.selectDominantVisibleCardKey
+import com.twitchnitro.app.player.shouldAllowAutoplayPreview
+import com.twitchnitro.app.player.shouldAllowLongPressPreview
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatChatTimestamp
 import com.twitchnitro.app.ui.components.formatViewerCount
@@ -347,6 +352,61 @@ class ViewerCountFormatTest {
         assertEquals(StartTab.HOME_LIVE, defaults.startTab)
         assertEquals(DefaultQualityPref.AUTO, defaults.defaultWifiQuality)
         assertEquals(DefaultQualityPref.AUTO, defaults.defaultCellularQuality)
+        assertEquals(LivePreviewMode.WIFI_ONLY, defaults.livePreviewMode)
+    }
+
+    @Test
+    fun livePreviewEligibilityHandlesModesNetworkAndMiniPlayer() {
+        // OFF never allows autoplay or long-press
+        assertFalse(shouldAllowAutoplayPreview(LivePreviewMode.OFF, isOnWifi = true, isMiniPlayerActive = false))
+        assertFalse(shouldAllowLongPressPreview(LivePreviewMode.OFF, isMiniPlayerActive = false))
+
+        // LONG_PRESS_ONLY blocks autoplay, allows long-press when MiniPlayer is inactive
+        assertFalse(shouldAllowAutoplayPreview(LivePreviewMode.LONG_PRESS_ONLY, isOnWifi = true, isMiniPlayerActive = false))
+        assertTrue(shouldAllowLongPressPreview(LivePreviewMode.LONG_PRESS_ONLY, isMiniPlayerActive = false))
+        assertFalse(shouldAllowLongPressPreview(LivePreviewMode.LONG_PRESS_ONLY, isMiniPlayerActive = true))
+
+        // WIFI_ONLY allows autoplay on Wi-Fi only, blocks on cellular or when MiniPlayer is active
+        assertTrue(shouldAllowAutoplayPreview(LivePreviewMode.WIFI_ONLY, isOnWifi = true, isMiniPlayerActive = false))
+        assertFalse(shouldAllowAutoplayPreview(LivePreviewMode.WIFI_ONLY, isOnWifi = false, isMiniPlayerActive = false))
+        assertFalse(shouldAllowAutoplayPreview(LivePreviewMode.WIFI_ONLY, isOnWifi = true, isMiniPlayerActive = true))
+        assertTrue(shouldAllowLongPressPreview(LivePreviewMode.WIFI_ONLY, isMiniPlayerActive = false))
+
+        // ALWAYS allows autoplay on Wi-Fi & cellular, still blocked when MiniPlayer is active or feed hidden
+        assertTrue(shouldAllowAutoplayPreview(LivePreviewMode.ALWAYS, isOnWifi = true, isMiniPlayerActive = false))
+        assertTrue(shouldAllowAutoplayPreview(LivePreviewMode.ALWAYS, isOnWifi = false, isMiniPlayerActive = false))
+        assertFalse(shouldAllowAutoplayPreview(LivePreviewMode.ALWAYS, isOnWifi = true, isMiniPlayerActive = true))
+        assertFalse(shouldAllowAutoplayPreview(LivePreviewMode.ALWAYS, isOnWifi = true, isMiniPlayerActive = false, isFeedVisible = false))
+    }
+
+    @Test
+    fun selectDominantVisibleCardKeyPicksHighestRatioAboveThresholdOrNull() {
+        val viewportStart = 0
+        val viewportEnd = 1000
+
+        // Card A is 40% visible (top -600..400), Card B is 90% visible (top 400..1100, height 700 -> 600/700 = 0.857)
+        val mixed = listOf(
+            ViewportCardBounds("a", topPx = -600, heightPx = 1000),
+            ViewportCardBounds("b", topPx = 400, heightPx = 700),
+        )
+        assertEquals("b", selectDominantVisibleCardKey(mixed, viewportStart, viewportEnd))
+
+        // Two qualifying cards: picks highest ratio (c = 1.0 over b = 0.75)
+        val twoValid = listOf(
+            ViewportCardBounds("b", topPx = -100, heightPx = 400), // 300/400 = 0.75
+            ViewportCardBounds("c", topPx = 300, heightPx = 400),  // 400/400 = 1.00
+        )
+        assertEquals("c", selectDominantVisibleCardKey(twoValid, viewportStart, viewportEnd))
+
+        // All below 0.65 threshold -> returns null
+        val allPartial = listOf(
+            ViewportCardBounds("a", topPx = -400, heightPx = 1000), // 0.60
+            ViewportCardBounds("b", topPx = 600, heightPx = 1000),  // 0.40
+        )
+        assertNull(selectDominantVisibleCardKey(allPartial, viewportStart, viewportEnd))
+
+        // Empty list -> null
+        assertNull(selectDominantVisibleCardKey(emptyList(), viewportStart, viewportEnd))
     }
 
     @Test

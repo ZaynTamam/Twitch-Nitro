@@ -45,12 +45,16 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.twitchnitro.app.data.AppSettings
+import com.twitchnitro.app.data.LivePreviewMode
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.StartTab
 import com.twitchnitro.app.data.suspendRunCatching
+import com.twitchnitro.app.player.FeedPreviewController
 import com.twitchnitro.app.player.PlaybackService
 import com.twitchnitro.app.player.PlayerEngineRegistry
 import com.twitchnitro.app.player.VideoPlayerEngine
+import com.twitchnitro.app.player.shouldAllowAutoplayPreview
+import com.twitchnitro.app.player.shouldAllowLongPressPreview
 import com.twitchnitro.app.ui.components.MainNavTab
 import com.twitchnitro.app.ui.components.NitroBottomNavBar
 import com.twitchnitro.app.ui.screens.BrowseScreen
@@ -86,6 +90,7 @@ class MainActivity : ComponentActivity() {
     private val repo: NitroRepository
         get() = (application as TwitchNitroApp).repository
     private val playerEngine by lazy { PlayerEngineRegistry.getOrCreate(applicationContext) }
+    private val feedPreviewController by lazy { FeedPreviewController(applicationContext, repo) }
     private var isInPipState by mutableStateOf(false)
     private var isWatchingStream by mutableStateOf(false)
     private var pendingAuthCallbackUri by mutableStateOf<Uri?>(null)
@@ -110,6 +115,7 @@ class MainActivity : ComponentActivity() {
                     repo = repo,
                     appSettings = appSettings,
                     playerEngine = playerEngine,
+                    feedPreviewController = feedPreviewController,
                     isInPipMode = isInPipState,
                     pendingAuthCallbackUri = pendingAuthCallbackUri,
                     onConsumeAuthCallback = { pendingAuthCallbackUri = null },
@@ -236,6 +242,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        feedPreviewController.release()
         releaseBackgroundPlaybackSession()
         if (isFinishing) {
             val playback = playerEngine.state.value
@@ -259,6 +266,7 @@ private fun TwitchNitroRoot(
     repo: NitroRepository,
     appSettings: AppSettings,
     playerEngine: VideoPlayerEngine,
+    feedPreviewController: FeedPreviewController,
     isInPipMode: Boolean,
     pendingAuthCallbackUri: Uri?,
     onConsumeAuthCallback: () -> Unit,
@@ -277,6 +285,85 @@ private fun TwitchNitroRoot(
     val homeVm: HomeViewModel = viewModel(factory = remember(repo) { HomeViewModel.Factory(repo) })
     val homeState by homeVm.uiState.collectAsStateWithLifecycle()
     val playbackState by playerEngine.state.collectAsStateWithLifecycle()
+    val previewState by feedPreviewController.state.collectAsStateWithLifecycle()
+    val rootLifecycleOwner = LocalLifecycleOwner.current
+    var isAppForeground by remember { mutableStateOf(true) }
+
+    DisposableEffect(rootLifecycleOwner, feedPreviewController) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> isAppForeground = true
+                Lifecycle.Event.ON_STOP -> {
+                    isAppForeground = false
+                    feedPreviewController.stop()
+                }
+                else -> Unit
+            }
+        }
+        rootLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            rootLifecycleOwner.lifecycle.removeObserver(observer)
+            feedPreviewController.stop()
+        }
+    }
+
+    val isOnHomeRoute = backStack.lastOrNull() is NitroRoute.Home
+    val isMiniPlayerActive = playbackState.activeChannelLogin.isNotBlank()
+    val isFeedVisible = isAppForeground &&
+        isOnHomeRoute &&
+        !homeState.loginFlow.isOpen &&
+        (
+            selectedNavTab == MainNavTab.Home ||
+                (
+                    selectedNavTab == MainNavTab.Browse &&
+                        homeState.searchQuery.isEmpty() &&
+                        (
+                            homeState.selectedBrowseCategory != null ||
+                                homeState.activeBrowseTab == BrowseTab.LiveChannels
+                        )
+                )
+        )
+    val isOnWifi = remember(
+        appSettings.livePreviewMode,
+        isFeedVisible,
+        isMiniPlayerActive,
+        selectedNavTab,
+        homeState.activeTab,
+        homeState.activeBrowseTab,
+        homeState.selectedBrowseCategory,
+    ) {
+        repo.isOnUnmeteredWifi()
+    }
+    val autoplayPreviewEnabled = shouldAllowAutoplayPreview(
+        mode = appSettings.livePreviewMode,
+        isOnWifi = isOnWifi,
+        isMiniPlayerActive = isMiniPlayerActive,
+        isFeedVisible = isFeedVisible,
+    )
+    val longPressPreviewEnabled = shouldAllowLongPressPreview(
+        mode = appSettings.livePreviewMode,
+        isMiniPlayerActive = isMiniPlayerActive,
+        isFeedVisible = isFeedVisible,
+    )
+
+    LaunchedEffect(
+        selectedNavTab,
+        homeState.activeTab,
+        homeState.activeBrowseTab,
+        homeState.selectedBrowseCategory,
+    ) {
+        feedPreviewController.stop()
+    }
+
+    LaunchedEffect(
+        isFeedVisible,
+        isMiniPlayerActive,
+        appSettings.livePreviewMode,
+    ) {
+        if (!isFeedVisible || isMiniPlayerActive || appSettings.livePreviewMode == LivePreviewMode.OFF) {
+            feedPreviewController.stop()
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (!coldStartNavApplied) {
@@ -325,6 +412,7 @@ private fun TwitchNitroRoot(
                     selectedNavTab = MainNavTab.Home
                 }
                 val openChannel: (String, String, String, String, Long, String, Boolean) -> Unit = { login, displayName, broadcasterId, title, viewerCount, avatarUrl, isPartner ->
+                    feedPreviewController.stop()
                     val startedAt = (homeState.channels + homeState.browseLiveChannels + homeState.categoryStreams)
                         .firstOrNull { it.login.equals(login, ignoreCase = true) && it.startedAt.isNotBlank() }
                         ?.startedAt
@@ -352,6 +440,10 @@ private fun TwitchNitroRoot(
                         when (selectedNavTab) {
                             MainNavTab.Home -> HomeScreen(
                                 state = homeState,
+                                previewController = feedPreviewController,
+                                previewState = previewState,
+                                autoplayPreviewEnabled = autoplayPreviewEnabled,
+                                longPressPreviewEnabled = longPressPreviewEnabled,
                                 onSelectTab = homeVm::selectTab,
                                 onSelectHomeCategory = homeVm::selectHomeCategory,
                                 onRefresh = { homeVm.refreshFeed(isPullToRefresh = true) },
@@ -362,6 +454,10 @@ private fun TwitchNitroRoot(
 
                             MainNavTab.Browse -> BrowseScreen(
                                 state = homeState,
+                                previewController = feedPreviewController,
+                                previewState = previewState,
+                                autoplayPreviewEnabled = autoplayPreviewEnabled,
+                                longPressPreviewEnabled = longPressPreviewEnabled,
                                 onSelectBrowseTab = homeVm::selectBrowseTab,
                                 onSelectBrowseLanguage = homeVm::selectBrowseLanguage,
                                 onRefreshCategories = { homeVm.refreshCategories(isPullToRefresh = true) },
@@ -385,6 +481,7 @@ private fun TwitchNitroRoot(
                                 onSetStartTab = homeVm::setStartTab,
                                 onSetDefaultWifiQuality = homeVm::setDefaultWifiQuality,
                                 onSetDefaultCellularQuality = homeVm::setDefaultCellularQuality,
+                                onSetLivePreviewMode = homeVm::setLivePreviewMode,
                                 onClientIdChange = homeVm::updateClientIdInput,
                                 onStartPkceSignIn = homeVm::startPkceSignIn,
                                 onAuthorizeUrlLaunched = homeVm::onAuthorizeUrlLaunched,
@@ -398,6 +495,7 @@ private fun TwitchNitroRoot(
                             playbackState = playbackState,
                             playerEngine = playerEngine,
                             onExpand = {
+                                feedPreviewController.stop()
                                 val route = lastPlayedRoute?.takeIf {
                                     it.login.equals(playbackState.activeChannelLogin, ignoreCase = true)
                                 } ?: playbackState.activeChannelLogin.takeIf { it.isNotBlank() }?.let { login ->

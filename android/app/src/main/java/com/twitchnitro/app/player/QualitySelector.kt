@@ -23,6 +23,18 @@ private val RESOLUTION_HEIGHT_REGEX = Regex("""(\d{3,4})p""", RegexOption.IGNORE
  * Returns true only when the active network is cellular and not Wi-Fi/Ethernet.
  * Falls back to false (Wi-Fi behavior) if network capabilities are uncertain or unmetered.
  */
+fun isOnUnmeteredWifi(context: Context): Boolean {
+    return runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return@runCatching false
+        val network = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }.getOrDefault(false)
+}
+
 fun isOnCellularNetwork(context: Context): Boolean {
     return runCatching {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
