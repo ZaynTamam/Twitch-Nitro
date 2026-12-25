@@ -28,6 +28,7 @@ data class PlayerPlaybackState(
     val activeBroadcasterId: String = "",
     val activeTitle: String = "",
     val activeViewerCount: Long = 0L,
+    val activeStartedAt: String = "",
 ) {
     companion object {
         const val AUTO_QUALITY_ID = "auto"
@@ -40,6 +41,8 @@ data class PlayerPlaybackState(
  */
 interface VideoPlayerEngine {
     val state: StateFlow<PlayerPlaybackState>
+    val sleepTimerDeadlineMs: StateFlow<Long?>
+    val sleepTimerPresetMinutes: StateFlow<Int?>
 
     fun loadStream(
         channelLogin: String,
@@ -50,6 +53,7 @@ interface VideoPlayerEngine {
         displayName: String = channelLogin,
         broadcasterId: String = "",
         viewerCount: Long = 0L,
+        startedAt: String = "",
     )
 
     fun selectQuality(option: QualityOption)
@@ -58,6 +62,8 @@ interface VideoPlayerEngine {
     fun togglePlayPause()
     fun setMuted(muted: Boolean)
     fun toggleMute()
+    fun setSleepTimerMinutes(minutes: Int?)
+    fun cancelSleepTimer()
     fun stop()
     fun release()
 
