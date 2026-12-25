@@ -1,6 +1,6 @@
 use crate::config::{TWITCH_GQL_URL as GQL_URL, TWITCH_HELIX_BASE as HELIX_BASE, TWITCH_WEB_CLIENT_ID};
 use crate::error::CoreError;
-use crate::models::{AuthUser, ChannelSearchItem, LiveChannel};
+use crate::models::{AuthUser, CategoryInfo, ChannelSearchItem, LiveChannel};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -466,6 +466,357 @@ pub async fn resolve_broadcaster_id(
         .map(ToString::to_string)
 }
 
+#[derive(Deserialize)]
+struct GqlGamesResponse {
+    #[serde(default)]
+    data: Option<GqlGamesData>,
+}
+
+#[derive(Deserialize)]
+struct GqlGamesData {
+    #[serde(default)]
+    games: Option<GqlGamesConnection>,
+}
+
+#[derive(Deserialize)]
+struct GqlGamesConnection {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    edges: Vec<GqlGameEdge>,
+}
+
+#[derive(Deserialize)]
+struct GqlGameEdge {
+    #[serde(default)]
+    node: Option<GqlGameNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlGameTag {
+    #[serde(
+        default,
+        rename = "localizedName",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    localized_name: String,
+}
+
+#[derive(Deserialize)]
+struct GqlGameNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    name: String,
+    #[serde(
+        default,
+        rename = "displayName",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    display_name: String,
+    #[serde(
+        default,
+        rename = "boxArtURL",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    box_art_url: String,
+    #[serde(
+        default,
+        rename = "viewersCount",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    viewers_count: u64,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    tags: Vec<Option<GqlGameTag>>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryStreamsResponse {
+    #[serde(default)]
+    data: Option<GqlCategoryStreamsData>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryStreamsData {
+    #[serde(default)]
+    game: Option<GqlGameWithStreams>,
+}
+
+#[derive(Deserialize)]
+struct GqlGameWithStreams {
+    #[serde(
+        default,
+        rename = "displayName",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    display_name: String,
+    #[serde(default)]
+    streams: Option<GqlStreamsConnection>,
+}
+
+#[derive(Deserialize)]
+struct GqlStreamsConnection {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    edges: Vec<GqlStreamEdge>,
+}
+
+#[derive(Deserialize)]
+struct GqlStreamEdge {
+    #[serde(default)]
+    node: Option<GqlStreamNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlStreamNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    title: String,
+    #[serde(
+        default,
+        rename = "viewersCount",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    viewers_count: u64,
+    #[serde(
+        default,
+        rename = "createdAt",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    created_at: String,
+    #[serde(
+        default,
+        rename = "previewImageURL",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    preview_image_url: String,
+    #[serde(default)]
+    game: Option<GqlStreamGame>,
+    #[serde(default)]
+    broadcaster: Option<GqlBroadcasterNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlStreamGame {
+    #[serde(
+        default,
+        rename = "displayName",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    display_name: String,
+}
+
+#[derive(Deserialize)]
+struct GqlBroadcasterNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    login: String,
+    #[serde(
+        default,
+        rename = "displayName",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    display_name: String,
+    #[serde(
+        default,
+        rename = "profileImageURL",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    profile_image_url: String,
+}
+
+fn parse_top_categories_payload(body: &str) -> Result<Vec<CategoryInfo>, CoreError> {
+    let parsed: GqlGamesResponse = serde_json::from_str(body)?;
+    let edges = parsed
+        .data
+        .and_then(|d| d.games)
+        .map(|g| g.edges)
+        .ok_or_else(|| CoreError::Decode("unexpected GQL top categories payload".into()))?;
+
+    let mut categories = Vec::with_capacity(edges.len());
+    for edge in edges {
+        let Some(node) = edge.node else {
+            continue;
+        };
+        let canonical = if !node.name.trim().is_empty() {
+            node.name.trim().to_string()
+        } else {
+            node.display_name.trim().to_string()
+        };
+        if canonical.is_empty() {
+            continue;
+        }
+        let tags = node
+            .tags
+            .into_iter()
+            .flatten()
+            .map(|t| t.localized_name.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .take(3)
+            .collect();
+        categories.push(CategoryInfo {
+            id: node.id,
+            name: canonical,
+            box_art_url: format_thumbnail_url(&node.box_art_url, 285, 380),
+            viewers_count: node.viewers_count,
+            tags,
+        });
+    }
+    Ok(categories)
+}
+
+fn parse_category_streams_payload(
+    body: &str,
+    fallback_category: &str,
+) -> Result<Vec<LiveChannel>, CoreError> {
+    let parsed: GqlCategoryStreamsResponse = serde_json::from_str(body)?;
+    let Some(game) = parsed.data.and_then(|d| d.game) else {
+        return Ok(Vec::new());
+    };
+    let category_display = if !game.display_name.trim().is_empty() {
+        game.display_name
+    } else {
+        fallback_category.to_string()
+    };
+    let edges = game.streams.map(|s| s.edges).unwrap_or_default();
+
+    let mut channels = Vec::with_capacity(edges.len());
+    for edge in edges {
+        let Some(node) = edge.node else {
+            continue;
+        };
+        let Some(broadcaster) = node.broadcaster else {
+            continue;
+        };
+        if broadcaster.login.trim().is_empty() {
+            continue;
+        }
+        let display_name = if !broadcaster.display_name.trim().is_empty() {
+            broadcaster.display_name
+        } else {
+            broadcaster.login.clone()
+        };
+        let game_name = node
+            .game
+            .map(|g| g.display_name)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| category_display.clone());
+
+        channels.push(LiveChannel {
+            broadcaster_id: broadcaster.id,
+            broadcaster_login: broadcaster.login,
+            broadcaster_name: display_name,
+            title: node.title,
+            game_name,
+            viewer_count: node.viewers_count,
+            thumbnail_url: format_thumbnail_url(&node.preview_image_url, 640, 360),
+            avatar_url: broadcaster.profile_image_url,
+            started_at: node.created_at,
+            is_mature: false,
+        });
+    }
+    Ok(channels)
+}
+
+/// Fetches top live categories from public unauthenticated Twitch GQL (never sends user OAuth token).
+pub async fn get_public_top_categories(
+    http: &reqwest::Client,
+    limit: u32,
+) -> Result<Vec<CategoryInfo>, CoreError> {
+    let first = limit.clamp(1, 50);
+    let query = r#"
+        query TopCategories($first: Int!) {
+            games(first: $first) {
+                edges {
+                    node {
+                        id
+                        name
+                        displayName
+                        boxArtURL(width: 285, height: 380)
+                        viewersCount
+                    }
+                }
+            }
+        }
+    "#;
+
+    let resp = http
+        .post(GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": query,
+            "variables": { "first": first }
+        }))
+        .send()
+        .await?;
+
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: status.as_u16(),
+            message: body,
+        });
+    }
+
+    parse_top_categories_payload(&body)
+}
+
+/// Fetches live streams for a specific category from public unauthenticated Twitch GQL.
+pub async fn get_public_live_streams_by_category(
+    http: &reqwest::Client,
+    category_name: &str,
+    limit: u32,
+) -> Result<Vec<LiveChannel>, CoreError> {
+    let trimmed = category_name.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let first = limit.clamp(1, 50);
+    let query = r#"
+        query CategoryStreams($name: String!, $first: Int!) {
+            game(name: $name) {
+                displayName
+                streams(first: $first) {
+                    edges {
+                        node {
+                            title
+                            viewersCount
+                            createdAt
+                            previewImageURL(width: 640, height: 360)
+                            game { displayName }
+                            broadcaster {
+                                id
+                                login
+                                displayName
+                                profileImageURL(width: 150)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    "#;
+
+    let resp = http
+        .post(GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": query,
+            "variables": { "name": trimmed, "first": first }
+        }))
+        .send()
+        .await?;
+
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: status.as_u16(),
+            message: body,
+        });
+    }
+
+    parse_category_streams_payload(&body, trimmed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,5 +833,88 @@ mod tests {
             serde_json::from_str(search_json).expect("valid search");
         assert_eq!(parsed_s.data.len(), 1);
         assert!(!parsed_s.data[0].is_live);
+    }
+
+    #[test]
+    fn categories_gql_tolerates_explicit_json_nulls_and_formats_box_art() {
+        let payload = r#"{
+            "data": {
+                "games": {
+                    "edges": [
+                        { "node": null },
+                        {
+                            "node": {
+                                "id": "509658",
+                                "name": "Just Chatting",
+                                "displayName": null,
+                                "boxArtURL": "https://static-cdn.jtvnw.net/ttv-boxart/509658-{width}x{height}.jpg",
+                                "viewersCount": 412000,
+                                "tags": [null, { "localizedName": "IRL" }, { "localizedName": null }]
+                            }
+                        },
+                        {
+                            "node": {
+                                "id": null,
+                                "name": null,
+                                "displayName": "Path of Exile 2",
+                                "boxArtURL": null,
+                                "viewersCount": null,
+                                "tags": null
+                            }
+                        }
+                    ]
+                }
+            }
+        }"#;
+        let categories = parse_top_categories_payload(payload).expect("valid categories");
+        assert_eq!(categories.len(), 2);
+        assert_eq!(categories[0].name, "Just Chatting");
+        assert_eq!(
+            categories[0].box_art_url,
+            "https://static-cdn.jtvnw.net/ttv-boxart/509658-285x380.jpg"
+        );
+        assert_eq!(categories[0].viewers_count, 412_000);
+        assert_eq!(categories[0].tags, vec!["IRL".to_string()]);
+        assert_eq!(categories[1].name, "Path of Exile 2");
+        assert_eq!(categories[1].viewers_count, 0);
+        assert!(categories[1].tags.is_empty());
+    }
+
+    #[test]
+    fn category_streams_gql_tolerates_explicit_json_nulls() {
+        let payload = r#"{
+            "data": {
+                "game": {
+                    "displayName": null,
+                    "streams": {
+                        "edges": [
+                            { "node": null },
+                            {
+                                "node": {
+                                    "title": null,
+                                    "viewersCount": null,
+                                    "createdAt": null,
+                                    "previewImageURL": null,
+                                    "game": null,
+                                    "broadcaster": {
+                                        "id": "42",
+                                        "login": "tester",
+                                        "displayName": null,
+                                        "profileImageURL": null
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        }"#;
+        let streams =
+            parse_category_streams_payload(payload, "Just Chatting").expect("valid streams");
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].broadcaster_login, "tester");
+        assert_eq!(streams[0].broadcaster_name, "tester");
+        assert_eq!(streams[0].game_name, "Just Chatting");
+        assert_eq!(streams[0].viewer_count, 0);
     }
 }

@@ -1,16 +1,19 @@
 # Jetpack Compose Anti-Slop Design Rules (`twitch-nitro`)
 
 - **Video & Chat First**: The interface recedes so live video and chat are the hero.
-- **Color Palette (OLED Carbon)**:
-  - Canvas background: `#000000` (player/fullscreen) / `#09090B` (app chrome)
-  - Elevated surfaces: `#121215` (surface) / `#18181B` (elevated / sheets)
-  - Hairline dividers: `#27272A` (`1.dp` or `0.5.dp`)
-  - Text primary: `#F4F4F5` | secondary: `#A1A1AA` | muted: `#71717A`
-  - Single restrained functional accent: `#E11D48` (LIVE indicator dot) & `#F4F4F5` / `#D4D4D8` high-contrast monochrome controls (or restrained `#A855F7` only for focused states — NEVER neon purple gradients or glows).
-- **Hard Bans**:
-  - NO gradients, gradient text, glowing borders, heavy drop shadows, decorative blobs, or decorative pulsing animations.
+- **Color Palette (Official Twitch Dark Parity — `feat/ui-twitch-parity`)**:
+  - Canvas background: `#000000` (fullscreen player) / `#0E0E10` (app canvas, bottom nav bar, chat background)
+  - Elevated surfaces: `#18181B` (sheets / mini-player) / `#1F1F23` (category chips) / `#26262C` (chat composer input, tag pills, dividers) / `#34343A` (Browse search bar fill)
+  - Hairline dividers: `#26262C` (`0.5.dp` or `1.dp`)
+  - Text primary: `#EFEFF1` | secondary: `#ADADB8` | muted: `#848494`
+  - Functional accents (flat official Twitch palette):
+    - Twitch Purple Active (`#B896F8`) for active tab labels/underlines and active Bottom Navigation tab icon/label.
+    - Twitch Purple Primary (`#9146FF`) for primary flat CTA buttons (e.g., `"Sign in with Twitch"`).
+    - Twitch Live Red (`#D82F20` / `#EB0400`) for `"LIVE"` badges and live status dot.
+- **Hard Bans (Still Enforced)**:
+  - NO neon purple glows, gradient text, glowing borders, heavy drop shadows, decorative blobs, flashy gradients, or decorative pulsing animations.
   - NO emojis in navigation labels, buttons, headers, or empty states.
-  - NO wrapping every row in thick bordered cards; use spacing, typography, and hairline dividers.
+  - NO fake buttons, dead tabs, or placeholder cards for unimplemented features.
 - **HUD Overlay**: Subtle translucent scrim (`#B309090B`) ONLY on player controls when tapped. Crisp 180–220ms fade transitions.
 - **Copywriting**: Direct, concise, human-neutral status messages (e.g., `"No followed channels live."`, `"Stream offline."`, `"Reconnecting to chat..."`).
 - **120Hz Performance**:

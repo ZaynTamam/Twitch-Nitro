@@ -1,0 +1,422 @@
+package com.twitchnitro.app.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.twitchnitro.app.data.NitroRepository
+import com.twitchnitro.app.ui.components.ChannelAvatar
+import com.twitchnitro.app.ui.theme.NitroColors
+import kotlinx.coroutines.delay
+
+/**
+ * Consumer-friendly Twitch-modern Profile screen:
+ * - Edge-to-edge flat `#9146FF` top banner behind status bar with overlapping 72dp avatar
+ * - Clean primary `"Continue with Twitch"` pill CTA (or account header + `"Sign out"` when signed in)
+ * - Technical OAuth PKCE settings tucked inside a collapsible `Developer / Custom Client ID` card.
+ */
+@Composable
+fun ProfileScreen(
+    state: HomeUiState,
+    onClientIdChange: (String) -> Unit,
+    onStartPkceSignIn: () -> Unit,
+    onAuthorizeUrlLaunched: () -> Unit,
+    onSignOut: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val creds = state.credentials
+    val loginFlow = state.loginFlow
+    val hasDefaultClientId = NitroRepository.hasDefaultClientId()
+
+    var developerExpanded by rememberSaveable { mutableStateOf(false) }
+    var copiedFeedback by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedFeedback) {
+        if (copiedFeedback) {
+            delay(2_000L)
+            copiedFeedback = false
+        }
+    }
+
+    LaunchedEffect(loginFlow.pendingAuthorizeUrl) {
+        val url = loginFlow.pendingAuthorizeUrl ?: return@LaunchedEffect
+        onAuthorizeUrlLaunched()
+        try {
+            CustomTabsIntent.Builder()
+                .setShowTitle(true)
+                .build()
+                .launchUrl(context, Uri.parse(url))
+        } catch (_: Throwable) {
+            // Browser not available on device.
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(NitroColors.Background)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        // Edge-to-edge flat Twitch purple banner with overlapping 72dp ringed avatar
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(NitroColors.TwitchPurplePrimary)
+                    .statusBarsPadding()
+                    .height(84.dp),
+            )
+
+            Box(
+                modifier = Modifier
+                    .padding(start = 16.dp)
+                    .statusBarsPadding()
+                    .padding(top = 48.dp)
+                    .size(80.dp)
+                    .clip(CircleShape)
+                    .background(NitroColors.Background),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (creds != null) {
+                    ChannelAvatar(
+                        displayName = creds.displayName,
+                        avatarUrl = "",
+                        size = 72.dp,
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(NitroColors.SurfaceElevated),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = "Twitch NITRO",
+                            tint = NitroColors.TwitchPurpleActive,
+                            modifier = Modifier.size(34.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            if (creds != null) {
+                Text(
+                    text = creds.displayName,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = NitroColors.TextPrimary,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "@${creds.login}",
+                    fontSize = 14.sp,
+                    color = NitroColors.TextSecondary,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Signed in • Tokens encrypted on device",
+                    fontSize = 12.5.sp,
+                    color = NitroColors.TextMuted,
+                )
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                Button(
+                    onClick = onSignOut,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NitroColors.ChipSurface,
+                        contentColor = NitroColors.ErrorText,
+                    ),
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                ) {
+                    Text("Sign out", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                }
+            } else {
+                Text(
+                    text = "Sign in to Twitch NITRO",
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = NitroColors.TextPrimary,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Sync your Following list and chat with communities.",
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    color = NitroColors.TextSecondary,
+                )
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                Button(
+                    onClick = {
+                        if (!hasDefaultClientId && loginFlow.clientIdInput.isBlank()) {
+                            developerExpanded = true
+                        }
+                        onStartPkceSignIn()
+                    },
+                    enabled = !loginFlow.isLoading,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NitroColors.TwitchPurplePrimary,
+                        contentColor = Color.White,
+                        disabledContainerColor = NitroColors.ChipSurface,
+                        disabledContentColor = NitroColors.TextMuted,
+                    ),
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Text(
+                        text = if (loginFlow.isLoading) "Authorizing..." else "Continue with Twitch",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+
+                if (loginFlow.statusText != null && loginFlow.errorText == null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = loginFlow.statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NitroColors.TextSecondary,
+                    )
+                }
+
+                if (hasDefaultClientId && loginFlow.errorText != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = loginFlow.errorText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NitroColors.ErrorText,
+                    )
+                }
+            }
+
+            if (!hasDefaultClientId) {
+                Spacer(modifier = Modifier.height(24.dp))
+
+                // Collapsible Developer / Custom Client ID section (only shown when no default Client ID is bundled)
+                Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(NitroColors.Surface)
+                    .border(0.5.dp, NitroColors.Hairline, RoundedCornerShape(12.dp)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { developerExpanded = !developerExpanded }
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Developer / Custom Client ID",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = NitroColors.TextPrimary,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        val saved = loginFlow.clientIdInput.isNotBlank()
+                        Text(
+                            text = if (saved) "Client ID saved" else "OAuth PKCE configuration",
+                            fontSize = 12.sp,
+                            color = if (saved) NitroColors.TwitchPurpleActive else NitroColors.TextSecondary,
+                        )
+                    }
+                    Icon(
+                        imageVector = if (developerExpanded) {
+                            Icons.Rounded.KeyboardArrowUp
+                        } else {
+                            Icons.Rounded.KeyboardArrowDown
+                        },
+                        contentDescription = if (developerExpanded) "Collapse developer settings" else "Expand developer settings",
+                        tint = NitroColors.TextSecondary,
+                    )
+                }
+
+                AnimatedVisibility(visible = developerExpanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 16.dp),
+                    ) {
+                        HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Uses OAuth 2.0 PKCE (Public client, no client secret). Register this Redirect URI in Twitch Developer Console:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NitroColors.TextSecondary,
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(NitroColors.Background)
+                                .border(0.5.dp, NitroColors.Hairline, RoundedCornerShape(8.dp))
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "Redirect URI",
+                                    fontSize = 11.sp,
+                                    color = NitroColors.TextSecondary,
+                                )
+                                Text(
+                                    text = NitroRepository.OAUTH_REDIRECT_URI,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    color = NitroColors.TextPrimary,
+                                )
+                            }
+                            if (copiedFeedback) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Copied",
+                                        tint = NitroColors.TwitchPurpleActive,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "Copied",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = NitroColors.TwitchPurpleActive,
+                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(
+                                            ClipData.newPlainText(
+                                                "Twitch Redirect URI",
+                                                NitroRepository.OAUTH_REDIRECT_URI,
+                                            ),
+                                        )
+                                        copiedFeedback = true
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy Redirect URI",
+                                        tint = NitroColors.TextSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        OutlinedTextField(
+                            value = loginFlow.clientIdInput,
+                            onValueChange = onClientIdChange,
+                            label = { Text("Twitch Client ID") },
+                            isError = loginFlow.errorText != null,
+                            singleLine = true,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = NitroColors.TwitchPurpleActive,
+                                unfocusedBorderColor = NitroColors.HairlineStrong,
+                                errorBorderColor = NitroColors.ErrorText,
+                                focusedTextColor = NitroColors.TextPrimary,
+                                unfocusedTextColor = NitroColors.TextPrimary,
+                                focusedLabelColor = NitroColors.TwitchPurpleActive,
+                                unfocusedLabelColor = NitroColors.TextSecondary,
+                                errorLabelColor = NitroColors.ErrorText,
+                                cursorColor = NitroColors.TwitchPurpleActive,
+                                errorCursorColor = NitroColors.ErrorText,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        if (loginFlow.errorText != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = loginFlow.errorText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NitroColors.ErrorText,
+                            )
+                        }
+                    }
+                }
+            }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}

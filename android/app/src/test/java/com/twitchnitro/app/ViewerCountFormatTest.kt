@@ -1,5 +1,6 @@
 package com.twitchnitro.app
 
+import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.PendingPkceState
 import com.twitchnitro.app.data.decodePendingPkce
 import com.twitchnitro.app.data.encodePendingPkce
@@ -9,7 +10,9 @@ import com.twitchnitro.app.ui.components.formatViewerCount
 import com.twitchnitro.app.ui.screens.ChatMergeOp
 import com.twitchnitro.app.ui.screens.ChatMessageUi
 import com.twitchnitro.app.ui.screens.ChatSegmentUi
+import com.twitchnitro.app.ui.screens.LiveChannelUi
 import com.twitchnitro.app.ui.screens.canAttachToEngine
+import com.twitchnitro.app.ui.screens.deriveHomeCategoryChips
 import com.twitchnitro.app.ui.screens.formatQualityLabel
 import com.twitchnitro.app.ui.screens.mergeChatBuffer
 import org.junit.Assert.assertEquals
@@ -153,5 +156,34 @@ class ViewerCountFormatTest {
         assertFalse(pushPlayerRoute(stack, routeA))
         assertFalse(pushPlayerRoute(stack, routeB))
         assertEquals(listOf(NitroRoute.Home, routeA), stack)
+    }
+
+    @Test
+    fun deriveHomeCategoryChipsOrdersByFrequencyThenViewers() {
+        val sample = listOf(
+            LiveChannelUi("1", "a", "A", "t", "IRL", 1_000, "", ""),
+            LiveChannelUi("2", "b", "B", "t", "Just Chatting", 20_000, "", ""),
+            LiveChannelUi("3", "c", "C", "t", "Just Chatting", 5_000, "", ""),
+            LiveChannelUi("4", "d", "D", "t", "IRL", 40_000, "", ""),
+            LiveChannelUi("5", "e", "E", "t", "Dota 2", 50_000, "", ""),
+            LiveChannelUi("6", "f", "F", "t", "   ", 99_000, "", ""),
+        )
+        assertEquals(listOf("IRL", "Just Chatting", "Dota 2"), deriveHomeCategoryChips(sample))
+    }
+
+    @Test
+    fun resolveEffectiveClientIdPrefersCustomThenDefault() {
+        assertEquals(
+            "custom-id",
+            NitroRepository.resolveEffectiveClientId("  custom-id  ", "default-id"),
+        )
+        assertEquals(
+            "default-id",
+            NitroRepository.resolveEffectiveClientId("   ", "  default-id  "),
+        )
+        assertEquals(
+            "",
+            NitroRepository.resolveEffectiveClientId("", ""),
+        )
     }
 }

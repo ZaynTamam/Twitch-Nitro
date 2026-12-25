@@ -1,12 +1,12 @@
 package com.twitchnitro.app.ui.screens
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,25 +14,26 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.FilterNone
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -40,167 +41,147 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.VideoPlayerEngine
+import com.twitchnitro.app.ui.components.ChannelAvatar
 import com.twitchnitro.app.ui.components.LiveDot
 import com.twitchnitro.app.ui.components.formatViewerCount
-import com.twitchnitro.app.ui.components.pressScale
 import com.twitchnitro.app.ui.theme.NitroColors
-import com.twitchnitro.app.ui.theme.NitroSpacing
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     state: HomeUiState,
-    playbackState: PlayerPlaybackState,
-    playerEngine: VideoPlayerEngine,
     onSelectTab: (FeedTab) -> Unit,
+    onSelectHomeCategory: (String?) -> Unit,
     onRefresh: () -> Unit,
-    onToggleSearch: (Boolean) -> Unit,
-    onSearchQueryChange: (String) -> Unit,
     onOpenLogin: () -> Unit,
-    onCloseLogin: () -> Unit,
-    onClientIdChange: (String) -> Unit,
-    onStartPkceSignIn: () -> Unit,
-    onAuthorizeUrlLaunched: () -> Unit,
-    onSignOut: () -> Unit,
-    onExpandMiniPlayer: () -> Unit,
-    onToggleMiniPlayPause: () -> Unit,
-    onCloseMiniPlayer: () -> Unit,
-    onOpenChannel: (login: String, displayName: String, broadcasterId: String, title: String, viewerCount: Long) -> Unit,
+    onOpenChannel: (login: String, displayName: String, broadcasterId: String, title: String, viewerCount: Long, avatarUrl: String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    BackHandler(enabled = state.isSearchActive) {
-        onToggleSearch(false)
-    }
-
     val feedListState = rememberLazyListState()
-    val isFeedScrolled by remember {
-        derivedStateOf {
-            feedListState.firstVisibleItemIndex > 0 || feedListState.firstVisibleItemScrollOffset > 0
+    val categoryChips = remember(state.channels) { deriveHomeCategoryChips(state.channels) }
+    val filteredChannels = remember(state.channels, state.selectedHomeCategory) {
+        val selected = state.selectedHomeCategory
+        if (selected == null) {
+            state.channels
+        } else {
+            state.channels.filter { it.gameName == selected }
         }
     }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .background(NitroColors.Background)
             .statusBarsPadding(),
     ) {
-        HomeTopBar(
-            state = state,
-            onToggleSearch = onToggleSearch,
-            onSearchQueryChange = onSearchQueryChange,
-            onOpenLogin = onOpenLogin,
+        TwitchHomeTabsBar(
+            activeTab = state.activeTab,
+            onSelectTab = onSelectTab,
         )
 
-        if (!state.isSearchActive) {
-            FeedTabBar(
-                activeTab = state.activeTab,
-                onSelectTab = onSelectTab,
+        if (categoryChips.size > 1) {
+            HomeCategoryFilterChipsRow(
+                categories = categoryChips,
+                selectedCategory = state.selectedHomeCategory,
+                onSelectCategory = onSelectHomeCategory,
             )
+        } else {
+            Spacer(modifier = Modifier.height(4.dp))
         }
 
-        HorizontalDivider(
-            thickness = if (isFeedScrolled && !state.isSearchActive) 1.dp else 0.5.dp,
-            color = if (isFeedScrolled && !state.isSearchActive) NitroColors.HairlineStrong else NitroColors.Hairline,
-        )
+        HorizontalDivider(thickness = 0.5.dp, color = NitroColors.SurfaceElevated)
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (state.isSearchActive) {
-                SearchResultsBody(
-                    state = state,
-                    onOpenChannel = onOpenChannel,
-                )
-            } else {
-                PullToRefreshBox(
-                    isRefreshing = state.isRefreshing,
-                    onRefresh = onRefresh,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    when {
-                        state.isLoading && state.channels.isEmpty() -> {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CircularProgressIndicator(
-                                    color = NitroColors.TextSecondary,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(24.dp),
+            PullToRefreshBox(
+                isRefreshing = state.isRefreshing,
+                onRefresh = onRefresh,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                when {
+                    state.isLoading && state.channels.isEmpty() -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                color = NitroColors.TwitchPurpleActive,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                    }
+
+                    state.errorMessage != null && state.channels.isEmpty() -> {
+                        HomeEmptyStatusBlock(
+                            message = state.errorMessage,
+                            actionLabel = "Retry",
+                            isPrimaryAction = false,
+                            onAction = onRefresh,
+                        )
+                    }
+
+                    state.activeTab == FeedTab.Following && state.credentials == null -> {
+                        HomeEmptyStatusBlock(
+                            message = "Sign in to load your followed live channels.",
+                            actionLabel = "Sign in with Twitch",
+                            isPrimaryAction = true,
+                            onAction = onOpenLogin,
+                        )
+                    }
+
+                    filteredChannels.isEmpty() -> {
+                        HomeEmptyStatusBlock(
+                            message = if (state.activeTab == FeedTab.Following) {
+                                "No followed channels live."
+                            } else {
+                                "No live channels available."
+                            },
+                            actionLabel = "Refresh",
+                            isPrimaryAction = false,
+                            onAction = onRefresh,
+                        )
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            state = feedListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(top = 6.dp, bottom = 18.dp),
+                        ) {
+                            itemsIndexed(
+                                items = filteredChannels,
+                                key = { _, item -> item.login },
+                            ) { index, channel ->
+                                TwitchStreamCard(
+                                    channel = channel,
+                                    onClick = {
+                                        onOpenChannel(
+                                            channel.login,
+                                            channel.displayName,
+                                            channel.broadcasterId,
+                                            channel.title,
+                                            channel.viewerCount,
+                                            channel.avatarUrl,
+                                        )
+                                    },
                                 )
-                            }
-                        }
-
-                        state.errorMessage != null && state.channels.isEmpty() -> {
-                            EmptyStatusBlock(
-                                message = state.errorMessage,
-                                actionLabel = "Retry",
-                                onAction = onRefresh,
-                            )
-                        }
-
-                        state.activeTab == FeedTab.Following && state.credentials == null -> {
-                            EmptyStatusBlock(
-                                message = "Sign in to load your followed live channels.",
-                                actionLabel = "Sign in with Twitch",
-                                onAction = onOpenLogin,
-                            )
-                        }
-
-                        state.channels.isEmpty() -> {
-                            EmptyStatusBlock(
-                                message = if (state.activeTab == FeedTab.Following) {
-                                    "No followed channels live."
-                                } else {
-                                    "No live channels available."
-                                },
-                                actionLabel = "Refresh",
-                                onAction = onRefresh,
-                            )
-                        }
-
-                        else -> {
-                            LazyColumn(
-                                state = feedListState,
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = 24.dp),
-                            ) {
-                                items(
-                                    items = state.channels,
-                                    key = { it.login },
-                                ) { channel ->
-                                    LiveChannelRow(
-                                        channel = channel,
-                                        onClick = {
-                                            onOpenChannel(
-                                                channel.login,
-                                                channel.displayName,
-                                                channel.broadcasterId,
-                                                channel.title,
-                                                channel.viewerCount,
-                                            )
-                                        },
-                                    )
-                                    HorizontalDivider(
-                                        thickness = 0.5.dp,
-                                        color = NitroColors.Hairline,
-                                        modifier = Modifier.padding(start = 16.dp),
-                                    )
+                                if (index < filteredChannels.lastIndex) {
+                                    TwitchStreamCardSeparator()
                                 }
                             }
                         }
@@ -208,200 +189,67 @@ fun HomeScreen(
                 }
             }
         }
-
-        if (playbackState.activeChannelLogin.isNotBlank()) {
-            HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
-            MiniPlayerBar(
-                playbackState = playbackState,
-                playerEngine = playerEngine,
-                onExpand = onExpandMiniPlayer,
-                onTogglePlayPause = onToggleMiniPlayPause,
-                onClose = onCloseMiniPlayer,
-            )
-        } else {
-            Spacer(modifier = Modifier.navigationBarsPadding())
-        }
     }
 }
 
-@Composable
-private fun MiniPlayerBar(
-    playbackState: PlayerPlaybackState,
-    playerEngine: VideoPlayerEngine,
-    onExpand: () -> Unit,
-    onTogglePlayPause: () -> Unit,
-    onClose: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(NitroColors.Surface)
-            .navigationBarsPadding()
-            .clickable(onClick = onExpand)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .width(72.dp)
-                .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(4.dp))
-                .background(NitroColors.CanvasBlack),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (playbackState.isAudioOnly) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                    contentDescription = "Audio only",
-                    tint = NitroColors.TextSecondary,
-                    modifier = Modifier.size(18.dp),
-                )
-            } else {
-                Media3VideoSurface(playerEngine = playerEngine, modifier = Modifier.fillMaxSize())
-            }
-        }
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                LiveDot(size = 5.dp)
-                Text(
-                    text = playbackState.activeChannelLogin,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (playbackState.activeTitle.isNotBlank()) {
-                Text(
-                    text = playbackState.activeTitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = NitroColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        IconButton(onClick = onTogglePlayPause) {
-            Icon(
-                imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
-                tint = NitroColors.TextPrimary,
-            )
-        }
-        IconButton(onClick = onClose) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Stop stream",
-                tint = NitroColors.TextSecondary,
-            )
-        }
+/**
+ * Derives unique category filter chips from loaded streams, sorted by frequency descending,
+ * then aggregate viewer count descending, capped to keep the chip bar scannable.
+ */
+internal fun deriveHomeCategoryChips(channels: List<LiveChannelUi>): List<String> {
+    if (channels.isEmpty()) return emptyList()
+    data class Acc(var count: Int = 0, var totalViewers: Long = 0L)
+    val stats = LinkedHashMap<String, Acc>()
+    for (ch in channels) {
+        val name = ch.gameName.trim()
+        if (name.isEmpty()) continue
+        val acc = stats.getOrPut(name) { Acc() }
+        acc.count += 1
+        acc.totalViewers += ch.viewerCount
     }
+    return stats.entries
+        .sortedWith(
+            compareByDescending<Map.Entry<String, Acc>> { it.value.count }
+                .thenByDescending { it.value.totalViewers }
+                .thenBy { it.key },
+        )
+        .take(12)
+        .map { it.key }
 }
 
 @Composable
-private fun HomeTopBar(
-    state: HomeUiState,
-    onToggleSearch: (Boolean) -> Unit,
-    onSearchQueryChange: (String) -> Unit,
-    onOpenLogin: () -> Unit,
+private fun HomeCategoryFilterChipsRow(
+    categories: List<String>,
+    selectedCategory: String?,
+    onSelectCategory: (String?) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(56.dp)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (state.isSearchActive) {
-            IconButton(onClick = { onToggleSearch(false) }) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Exit search",
-                    tint = NitroColors.TextPrimary,
-                )
-            }
-            Box(modifier = Modifier.weight(1f)) {
-                if (state.searchQuery.isEmpty()) {
-                    Text(
-                        text = "Search channels",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = NitroColors.TextMuted,
-                    )
-                }
-                BasicTextField(
-                    value = state.searchQuery,
-                    onValueChange = onSearchQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = NitroColors.TextPrimary,
-                    ),
-                    cursorBrush = SolidColor(NitroColors.TextPrimary),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (state.searchQuery.isNotEmpty()) {
-                IconButton(onClick = { onSearchQueryChange("") }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Clear search",
-                        tint = NitroColors.TextSecondary,
-                    )
-                }
-            }
-        } else {
-            Text(
-                text = "Twitch NITRO",
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(onClick = { onToggleSearch(true) }) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = "Search channels",
-                    tint = NitroColors.TextPrimary,
-                )
-            }
-            IconButton(onClick = onOpenLogin) {
-                Icon(
-                    imageVector = Icons.Rounded.Person,
-                    contentDescription = if (state.credentials != null) "Account" else "Sign in",
-                    tint = if (state.credentials != null) NitroColors.TextPrimary else NitroColors.TextSecondary,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FeedTabBar(
-    activeTab: FeedTab,
-    onSelectTab: (FeedTab) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        FeedTabChip(
-            label = "Following",
-            selected = activeTab == FeedTab.Following,
-            onClick = { onSelectTab(FeedTab.Following) },
-        )
-        FeedTabChip(
-            label = "Top live",
-            selected = activeTab == FeedTab.TopLive,
-            onClick = { onSelectTab(FeedTab.TopLive) },
-        )
+        item(key = "__all__") {
+            CategoryFilterPill(
+                label = "All",
+                selected = selectedCategory == null,
+                onClick = { onSelectCategory(null) },
+            )
+        }
+        items(items = categories, key = { it }) { category ->
+            CategoryFilterPill(
+                label = category,
+                selected = selectedCategory == category,
+                onClick = {
+                    onSelectCategory(if (selectedCategory == category) null else category)
+                },
+            )
+        }
     }
 }
 
 @Composable
-private fun FeedTabChip(
+private fun CategoryFilterPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -409,41 +257,103 @@ private fun FeedTabChip(
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
-            .pressScale(interaction)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) NitroColors.SurfaceElevated else NitroColors.Background)
+            .height(32.dp)
+            .clip(CircleShape)
+            .background(if (selected) Color.White else NitroColors.ChipSurface)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            ),
-            color = if (selected) NitroColors.TextPrimary else NitroColors.TextMuted,
+            color = if (selected) NitroColors.Background else NitroColors.TextPrimary,
+            fontSize = 13.5.sp,
+            lineHeight = 16.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
         )
     }
 }
 
 @Composable
-private fun LiveChannelRow(
-    channel: LiveChannelUi,
-    onClick: () -> Unit,
+private fun TwitchHomeTabsBar(
+    activeTab: FeedTab,
+    onSelectTab: (FeedTab) -> Unit,
 ) {
-    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .pressScale(interaction)
+            .background(NitroColors.Background)
+            .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(24.dp),
+    ) {
+        HomeUnderlineTab(
+            label = "Following",
+            selected = activeTab == FeedTab.Following,
+            onClick = { onSelectTab(FeedTab.Following) },
+        )
+        HomeUnderlineTab(
+            label = "Live",
+            selected = activeTab == FeedTab.TopLive,
+            onClick = { onSelectTab(FeedTab.TopLive) },
+        )
+    }
+}
+
+@Composable
+private fun HomeUnderlineTab(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Column(
+        modifier = Modifier
+            .width(IntrinsicSize.Max)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(start = NitroSpacing.lg, end = 20.dp, top = NitroSpacing.md, bottom = NitroSpacing.md),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = label,
+            fontSize = 19.sp,
+            lineHeight = 24.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = NitroColors.TextPrimary,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .clip(RoundedCornerShape(1.dp))
+                .background(if (selected) NitroColors.TextPrimary else Color.Transparent),
+        )
+    }
+}
+
+/**
+ * Unified Twitch-modern stream card shared across Home, Browse -> Live Channels,
+ * and Browse -> Category detail for consistent badges and rhythm:
+ * - Full-width edge-to-edge 1.52:1 (~16:10.5) preview thumbnail (`ContentScale.Crop`)
+ * - Top-right frosted `● Live` pill + bottom-left frosted `<count> viewers` pill
+ * - 32dp avatar + bold channel name, crisp 1-line title, and `#242429` category chip.
+ */
+@Composable
+internal fun TwitchStreamCard(
+    channel: LiveChannelUi,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
     ) {
         Box(
             modifier = Modifier
-                .width(128.dp)
-                .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(6.dp))
+                .fillMaxWidth()
+                .aspectRatio(1.52f)
                 .background(NitroColors.Surface),
         ) {
             if (channel.thumbnailUrl.isNotBlank()) {
@@ -454,172 +364,111 @@ private fun LiveChannelRow(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+
+            // Top-right frosted "Live" pill
             Row(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(4.dp)
-                    .background(NitroColors.HudScrim, RoundedCornerShape(4.dp))
-                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                    .align(Alignment.TopEnd)
+                    .padding(top = 12.dp, end = 12.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(NitroColors.PillScrim)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                LiveDot(size = 5.dp)
+                LiveDot(size = 6.dp)
                 Text(
-                    text = formatViewerCount(channel.viewerCount),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NitroColors.TextPrimary,
+                    text = "Live",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.Medium,
                 )
             }
-        }
 
-        Spacer(modifier = Modifier.width(12.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = channel.displayName,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = channel.title.ifBlank { "Live stream" },
-                style = MaterialTheme.typography.bodySmall,
-                color = NitroColors.TextSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = channel.gameName.ifBlank { "Uncategorized" },
-                style = MaterialTheme.typography.labelMedium,
-                color = NitroColors.TextMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SearchResultsBody(
-    state: HomeUiState,
-    onOpenChannel: (String, String, String, String, Long) -> Unit,
-) {
-    when {
-        state.isSearching -> {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(
-                    color = NitroColors.TextSecondary,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-        }
-
-        state.searchError != null -> {
-            EmptyStatusBlock(message = state.searchError, actionLabel = null, onAction = {})
-        }
-
-        state.searchQuery.trim().length < 2 -> {
-            EmptyStatusBlock(
-                message = "Type at least 2 characters to search Twitch channels.",
-                actionLabel = null,
-                onAction = {},
-            )
-        }
-
-        state.searchResults.isEmpty() -> {
-            EmptyStatusBlock(
-                message = "No matching channels.",
-                actionLabel = null,
-                onAction = {},
-            )
-        }
-
-        else -> {
-            LazyColumn(
+            // Bottom-left frosted "<count> viewers" pill
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding(),
+                    .align(Alignment.BottomStart)
+                    .padding(start = 10.dp, bottom = 10.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(NitroColors.PillScrim)
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
             ) {
-                items(
-                    items = state.searchResults,
-                    key = { it.login },
-                ) { item ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                onOpenChannel(
-                                    item.login,
-                                    item.displayName,
-                                    item.broadcasterId,
-                                    item.title,
-                                    item.viewerCount,
-                                )
-                            }
-                            .padding(start = 16.dp, end = 20.dp, top = 12.dp, bottom = 12.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (item.isLive) {
-                                    LiveDot(size = 6.dp)
-                                }
-                                Text(
-                                    text = item.displayName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (item.isLive && item.viewerCount > 0L) {
-                                    Text(
-                                        text = formatViewerCount(item.viewerCount),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = NitroColors.TextSecondary,
-                                    )
-                                }
-                            }
-                            if (item.title.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = NitroColors.TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (item.gameName.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = item.gameName,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = NitroColors.TextMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        if (!item.isLive) {
-                            Text(
-                                text = "Offline",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NitroColors.TextMuted,
-                                modifier = Modifier.padding(top = 3.dp),
-                            )
-                        }
-                    }
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = NitroColors.Hairline,
-                        modifier = Modifier.padding(start = 16.dp),
+                Text(
+                    text = "${formatViewerCount(channel.viewerCount)} viewers",
+                    color = NitroColors.TextPrimary,
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ChannelAvatar(
+                    displayName = channel.displayName,
+                    avatarUrl = channel.avatarUrl,
+                    size = 32.dp,
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = channel.displayName,
+                    color = NitroColors.TextPrimary,
+                    fontSize = 16.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            if (channel.title.isNotBlank()) {
+                Spacer(modifier = Modifier.height(5.dp))
+                Text(
+                    text = channel.title,
+                    color = NitroColors.TextPrimary,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (channel.gameName.isNotBlank()) {
+                Spacer(modifier = Modifier.height(7.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(NitroColors.ChipSurface)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.FilterNone,
+                        contentDescription = null,
+                        tint = NitroColors.TextPrimary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = channel.gameName,
+                        color = NitroColors.TextPrimary,
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -628,9 +477,113 @@ private fun SearchResultsBody(
 }
 
 @Composable
-private fun EmptyStatusBlock(
+internal fun TwitchStreamCardSeparator() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(28.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(64.dp)
+                .height(2.dp)
+                .clip(RoundedCornerShape(1.dp))
+                .background(NitroColors.HairlineStrong),
+        )
+    }
+}
+
+/**
+ * Compact docked MiniPlayerBar positioned cleanly directly above NitroBottomNavBar.
+ * Bottom navigation bar owns navigationBarsPadding() so there is zero double inset or overlap.
+ */
+@Composable
+fun MiniPlayerBar(
+    playbackState: PlayerPlaybackState,
+    playerEngine: VideoPlayerEngine,
+    onExpand: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(NitroColors.Surface)
+                .clickable(onClick = onExpand)
+                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(72.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(NitroColors.CanvasBlack),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (playbackState.isAudioOnly) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = "Audio only",
+                        tint = NitroColors.TextSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                } else {
+                    Media3VideoSurface(playerEngine = playerEngine, modifier = Modifier.fillMaxSize())
+                }
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    LiveDot(size = 5.dp)
+                    Text(
+                        text = playbackState.activeDisplayName.ifBlank { playbackState.activeChannelLogin },
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (playbackState.activeTitle.isNotBlank()) {
+                    Text(
+                        text = playbackState.activeTitle,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        color = NitroColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            IconButton(onClick = onTogglePlayPause) {
+                Icon(
+                    imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                    tint = NitroColors.TextPrimary,
+                )
+            }
+            IconButton(onClick = onClose) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Stop stream",
+                    tint = NitroColors.TextSecondary,
+                )
+            }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+    }
+}
+
+@Composable
+private fun HomeEmptyStatusBlock(
     message: String,
     actionLabel: String?,
+    isPrimaryAction: Boolean,
     onAction: () -> Unit,
 ) {
     Column(
@@ -646,16 +599,24 @@ private fun EmptyStatusBlock(
             color = NitroColors.TextSecondary,
         )
         if (actionLabel != null) {
-            Spacer(modifier = Modifier.height(12.dp))
-            TextButton(onClick = onAction) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = null,
-                    tint = NitroColors.TextPrimary,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(actionLabel, color = NitroColors.TextPrimary)
+            Spacer(modifier = Modifier.height(16.dp))
+            Button(
+                onClick = onAction,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isPrimaryAction) NitroColors.TwitchPurplePrimary else NitroColors.SurfaceElevated,
+                    contentColor = Color.White,
+                ),
+                shape = CircleShape,
+            ) {
+                if (!isPrimaryAction) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text(actionLabel, fontWeight = FontWeight.SemiBold)
             }
         }
     }

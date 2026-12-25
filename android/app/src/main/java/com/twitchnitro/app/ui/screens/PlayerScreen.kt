@@ -38,16 +38,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -70,14 +72,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -85,6 +90,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.ContentFrame
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.player.VideoPlayerEngine
+import com.twitchnitro.app.ui.components.ChannelAvatar
 import com.twitchnitro.app.ui.components.ChatPanel
 import com.twitchnitro.app.ui.components.LiveDot
 import com.twitchnitro.app.ui.components.formatViewerCount
@@ -98,6 +104,7 @@ private enum class GestureOverlayKind { Brightness, Volume }
 @Composable
 fun PlayerScreen(
     state: PlayerScreenUiState,
+    avatarUrl: String = "",
     playerEngine: VideoPlayerEngine,
     isInPipMode: Boolean,
     onBack: () -> Unit,
@@ -250,6 +257,7 @@ fun PlayerScreen(
 
             StreamMetaStrip(
                 displayName = state.displayName,
+                avatarUrl = avatarUrl,
                 title = state.title,
                 viewerCount = state.viewerCount,
             )
@@ -484,7 +492,7 @@ private fun VideoStage(
             }
         }
 
-        // Translucent HUD overlay ONLY when tapped
+        // Official Twitch-styled translucent HUD overlay (ONLY when tapped)
         AnimatedVisibility(
             visible = showHud && errorText == null,
             enter = fadeIn(tween(NitroMotion.HudEnterMs, easing = NitroMotion.EaseOut)),
@@ -496,7 +504,7 @@ private fun VideoStage(
                     .fillMaxSize()
                     .background(NitroColors.HudScrim),
             ) {
-                // Top HUD row
+                // Top HUD row: Collapse chevron (portrait) / Back arrow (landscape) + PiP + SideChat + Settings gear
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -506,29 +514,39 @@ private fun VideoStage(
                 ) {
                     IconButton(onClick = onBack) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            imageVector = if (isLandscape) {
+                                Icons.AutoMirrored.Rounded.ArrowBack
+                            } else {
+                                Icons.Rounded.KeyboardArrowDown
+                            },
                             contentDescription = "Back",
-                            tint = NitroColors.TextPrimary,
+                            tint = Color.White,
+                            modifier = Modifier.size(if (isLandscape) 24.dp else 28.dp),
                         )
                     }
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        LiveDot(size = 6.dp)
-                        Text(
-                            text = state.displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    if (isLandscape) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            LiveDot(size = 6.dp)
+                            Text(
+                                text = state.displayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                     IconButton(onClick = onEnterPip) {
                         Icon(
                             imageVector = Icons.Rounded.PictureInPictureAlt,
                             contentDescription = "Picture in Picture",
-                            tint = NitroColors.TextPrimary,
+                            tint = Color.White,
                         )
                     }
                     if (isLandscape) {
@@ -536,34 +554,105 @@ private fun VideoStage(
                             Icon(
                                 imageVector = Icons.Rounded.ChatBubbleOutline,
                                 contentDescription = "Toggle chat",
-                                tint = if (state.showSideChatInLandscape) NitroColors.TextPrimary else NitroColors.TextMuted,
+                                tint = if (state.showSideChatInLandscape) Color.White else NitroColors.TextMuted,
                             )
                         }
                     }
                     IconButton(onClick = onOpenQuality) {
                         Icon(
-                            imageVector = Icons.Rounded.Tune,
+                            imageVector = Icons.Outlined.Settings,
                             contentDescription = "Stream quality",
-                            tint = NitroColors.TextPrimary,
+                            tint = Color.White,
                         )
                     }
                 }
 
-                // Bottom HUD row
+                // Center Play / Pause button (matches official Twitch HUD center control)
+                if (!state.isResolvingStream && !state.playback.isBuffering && gestureOverlay == null) {
+                    IconButton(
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(56.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (state.playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (state.playback.isPlaying) "Pause" else "Play",
+                            tint = Color.White,
+                            modifier = Modifier.size(40.dp),
+                        )
+                    }
+                }
+
+                // Bottom HUD row: Live + Viewer translucent pills (left) | Quality + Mute + Fullscreen (right)
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                        .padding(start = 12.dp, end = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onTogglePlayPause) {
-                        Icon(
-                            imageVector = if (state.playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (state.playback.isPlaying) "Pause" else "Play",
-                            tint = NitroColors.TextPrimary,
-                        )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(NitroColors.PillScrim)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            LiveDot(size = 7.dp)
+                            Text(
+                                text = "LIVE",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        if (state.viewerCount > 0L) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(NitroColors.PillScrim)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Person,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = formatViewerCount(state.viewerCount),
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    lineHeight = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
                     }
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    val activeLabel = state.qualities
+                        .firstOrNull { it.id == state.playback.activeQualityId }
+                        ?.label ?: "Auto"
+                    Text(
+                        text = activeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .clickable(onClick = onOpenQuality)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
                     IconButton(onClick = onToggleMute) {
                         Icon(
                             imageVector = if (state.playback.isMuted) {
@@ -572,27 +661,14 @@ private fun VideoStage(
                                 Icons.AutoMirrored.Rounded.VolumeUp
                             },
                             contentDescription = if (state.playback.isMuted) "Unmute" else "Mute",
-                            tint = NitroColors.TextPrimary,
+                            tint = Color.White,
                         )
                     }
-                    Spacer(modifier = Modifier.weight(1f))
-                    val activeLabel = state.qualities
-                        .firstOrNull { it.id == state.playback.activeQualityId }
-                        ?.label ?: "Auto"
-                    Text(
-                        text = activeLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = NitroColors.TextPrimary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onOpenQuality)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
                     IconButton(onClick = onToggleFullscreen) {
                         Icon(
                             imageVector = if (isLandscape) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                             contentDescription = if (isLandscape) "Exit fullscreen" else "Fullscreen",
-                            tint = NitroColors.TextPrimary,
+                            tint = Color.White,
                         )
                     }
                 }
@@ -604,45 +680,62 @@ private fun VideoStage(
 @Composable
 private fun StreamMetaStrip(
     displayName: String,
+    avatarUrl: String,
     title: String,
     viewerCount: Long,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(NitroColors.Surface)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .background(NitroColors.Background)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        ChannelAvatar(
+            displayName = displayName,
+            avatarUrl = avatarUrl,
+            size = 40.dp,
+        )
+        Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = displayName,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = displayName,
+                    color = NitroColors.TextPrimary,
+                    fontSize = 16.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (viewerCount > 0L) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        LiveDot(size = 6.dp)
+                        Text(
+                            text = formatViewerCount(viewerCount),
+                            color = NitroColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
             if (title.isNotBlank()) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.bodySmall,
                     color = NitroColors.TextSecondary,
-                    maxLines = 1,
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (viewerCount > 0L) {
-            Spacer(modifier = Modifier.width(12.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                LiveDot(size = 6.dp)
-                Text(
-                    text = formatViewerCount(viewerCount),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NitroColors.TextSecondary,
                 )
             }
         }
@@ -671,8 +764,10 @@ private fun QualityBottomSheet(
                 .padding(bottom = 24.dp),
         ) {
             Text(
-                text = "Stream quality",
-                style = MaterialTheme.typography.titleMedium,
+                text = "Video Quality",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = NitroColors.TextPrimary,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
             )
             HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
@@ -688,16 +783,17 @@ private fun QualityBottomSheet(
                 ) {
                     Text(
                         text = option.label,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (selected) NitroColors.TextPrimary else NitroColors.TextSecondary,
+                        fontSize = 15.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) NitroColors.TwitchPurpleActive else NitroColors.TextPrimary,
                         modifier = Modifier.weight(1f),
                     )
                     if (selected) {
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = "Selected",
-                            tint = NitroColors.TextPrimary,
-                            modifier = Modifier.size(18.dp),
+                            tint = NitroColors.TwitchPurpleActive,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }

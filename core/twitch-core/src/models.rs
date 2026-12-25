@@ -60,6 +60,15 @@ pub struct ChannelSearchItem {
     pub viewer_count: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CategoryInfo {
+    pub id: String,
+    pub name: String,
+    pub box_art_url: String,
+    pub viewers_count: u64,
+    pub tags: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StreamVariant {
     pub name: String,

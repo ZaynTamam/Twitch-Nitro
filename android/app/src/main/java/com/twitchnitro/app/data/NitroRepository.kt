@@ -1,6 +1,7 @@
 package com.twitchnitro.app.data
 
 import android.content.Context
+import com.twitchnitro.app.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -11,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.twitch_ffi.CoreHealth
 import uniffi.twitch_ffi.FfiAuthSession
+import uniffi.twitch_ffi.FfiCategory
 import uniffi.twitch_ffi.FfiChannelSearchItem
 import uniffi.twitch_ffi.FfiChatSession
 import uniffi.twitch_ffi.FfiException
@@ -42,16 +44,21 @@ class NitroRepository(context: Context) {
     fun pingBridge(): CoreHealth = pingCore("android-compose")
 
     suspend fun loadSavedClientId(): String = withContext(Dispatchers.IO) {
-        _credentials.value?.clientId ?: tokenStore.loadClientIdHint()
+        val saved = _credentials.value?.clientId ?: tokenStore.loadClientIdHint()
+        resolveEffectiveClientId(saved)
     }
 
-    suspend fun createPkceSignIn(clientId: String): FfiPkceAuthRequest =
+    suspend fun createPkceSignIn(clientId: String = ""): FfiPkceAuthRequest =
         withContext(Dispatchers.IO) {
-            val trimmed = clientId.trim()
-            tokenStore.saveClientIdHint(trimmed)
-            val request = client.createPkceAuthRequest(trimmed, OAUTH_REDIRECT_URI)
+            val trimmedInput = clientId.trim()
+            val effective = resolveEffectiveClientId(trimmedInput)
+            require(effective.isNotEmpty()) { "Twitch Client ID is required." }
+            if (trimmedInput.isNotEmpty() && !hasDefaultClientId()) {
+                tokenStore.saveClientIdHint(effective)
+            }
+            val request = client.createPkceAuthRequest(effective, OAUTH_REDIRECT_URI)
             val nextPending = PendingPkceState(
-                clientId = trimmed,
+                clientId = effective,
                 codeVerifier = request.codeVerifier,
                 state = request.state,
                 redirectUri = request.redirectUri,
@@ -122,6 +129,19 @@ class NitroRepository(context: Context) {
             client.getPublicTopStreams(limit)
         }
 
+    suspend fun fetchTopCategories(limit: UInt = 30u): List<FfiCategory> =
+        withContext(Dispatchers.IO) {
+            client.getTopCategories(limit)
+        }
+
+    suspend fun fetchLiveStreamsByCategory(
+        categoryName: String,
+        limit: UInt = 30u,
+    ): List<FfiLiveChannel> =
+        withContext(Dispatchers.IO) {
+            client.getLiveStreamsByCategory(categoryName, limit)
+        }
+
     suspend fun searchChannels(query: String, liveOnly: Boolean = false): List<FfiChannelSearchItem> =
         withContext(Dispatchers.IO) {
             val creds = _credentials.value
@@ -187,5 +207,12 @@ class NitroRepository(context: Context) {
 
     companion object {
         const val OAUTH_REDIRECT_URI = "twitchnitro://auth/callback"
+
+        fun hasDefaultClientId(): Boolean = BuildConfig.DEFAULT_TWITCH_CLIENT_ID.isNotBlank()
+
+        fun resolveEffectiveClientId(
+            customInput: String,
+            defaultClientId: String = BuildConfig.DEFAULT_TWITCH_CLIENT_ID,
+        ): String = customInput.trim().ifEmpty { defaultClientId.trim() }
     }
 }
