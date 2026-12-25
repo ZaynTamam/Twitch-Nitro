@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.InlineTextContent
@@ -30,11 +32,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,38 +61,65 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.decode.BitmapFactoryDecoder
+import coil3.request.ImageRequest
+import com.twitchnitro.app.data.ChatFontSizePreset
+import com.twitchnitro.app.data.ChatSettings
 import com.twitchnitro.app.ui.screens.ChatMessageUi
+import com.twitchnitro.app.ui.screens.ChatRoomStateUi
 import com.twitchnitro.app.ui.screens.ChatSegmentUi
+import com.twitchnitro.app.ui.screens.formatRoomStateSummary
 import com.twitchnitro.app.ui.theme.NitroColors
 import com.twitchnitro.app.ui.theme.NitroMotion
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.launch
 import uniffi.twitch_ffi.FfiChatConnectionState
+
+private val CHAT_TIMESTAMP_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+internal fun formatChatTimestamp(
+    timestampMs: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String {
+    if (timestampMs <= 0L) return ""
+    return Instant.ofEpochMilli(timestampMs).atZone(zoneId).format(CHAT_TIMESTAMP_FORMATTER)
+}
 
 @Composable
 fun ChatPanel(
     messages: List<ChatMessageUi>,
     connectionState: FfiChatConnectionState,
+    roomState: ChatRoomStateUi = ChatRoomStateUi(),
+    chatSettings: ChatSettings = ChatSettings(),
     canSend: Boolean,
     composerText: String,
     chatError: String?,
     onComposerTextChange: (String) -> Unit,
     onSend: () -> Unit,
     onOpenLogin: () -> Unit,
+    onSelectFontSize: (ChatFontSizePreset) -> Unit = {},
+    onToggleTimestamps: (Boolean) -> Unit = {},
+    onToggleAnimateEmotes: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var isAutoScrollEnabled by remember { mutableStateOf(true) }
+    var showChatSettingsSheet by remember { mutableStateOf(false) }
 
     val isAtBottom by remember {
         derivedStateOf {
@@ -179,7 +213,7 @@ fun ChatPanel(
                     key = { revIdx -> messages[messages.lastIndex - revIdx].id },
                 ) { revIdx ->
                     val msg = messages[messages.lastIndex - revIdx]
-                    ChatMessageRow(message = msg)
+                    ChatMessageRow(message = msg, settings = chatSettings)
                 }
             }
 
@@ -225,9 +259,30 @@ fun ChatPanel(
             Text(
                 text = chatError,
                 style = MaterialTheme.typography.labelMedium,
-                color = NitroColors.LiveRed,
+                color = NitroColors.ErrorText,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             )
+        }
+
+        val roomStateSummary = remember(roomState) { formatRoomStateSummary(roomState) }
+        if (roomStateSummary != null) {
+            HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(NitroColors.Surface)
+                    .padding(horizontal = 14.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = roomStateSummary,
+                    color = NitroColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
 
         HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
@@ -237,7 +292,7 @@ fun ChatPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(NitroColors.Background)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
@@ -286,17 +341,26 @@ fun ChatPanel(
                         )
                     }
                 }
+                IconButton(onClick = { showChatSettingsSheet = true }) {
+                    Icon(
+                        imageVector = Icons.Outlined.Tune,
+                        contentDescription = "Chat settings",
+                        tint = NitroColors.TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         } else {
-            Box(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(NitroColors.Background)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
                         .background(NitroColors.InputSurface)
                         .clickable(onClick = onOpenLogin)
@@ -316,22 +380,77 @@ fun ChatPanel(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
+                IconButton(onClick = { showChatSettingsSheet = true }) {
+                    Icon(
+                        imageVector = Icons.Outlined.Tune,
+                        contentDescription = "Chat settings",
+                        tint = NitroColors.TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
+    }
+
+    if (showChatSettingsSheet) {
+        ChatSettingsBottomSheet(
+            settings = chatSettings,
+            onSelectFontSize = onSelectFontSize,
+            onToggleTimestamps = onToggleTimestamps,
+            onToggleAnimateEmotes = onToggleAnimateEmotes,
+            onDismiss = { showChatSettingsSheet = false },
+        )
     }
 }
 
 @Composable
-private fun ChatMessageRow(message: ChatMessageUi) {
+private fun ChatMessageRow(
+    message: ChatMessageUi,
+    settings: ChatSettings,
+) {
+    val context = LocalContext.current
     val nameColor = remember(message.colorHex, message.displayName) {
         parseUserColor(message.colorHex, message.displayName)
     }
+    val fontSizeSp = settings.fontSizePreset.fontSizeSp
+    val lineHeightSp = settings.fontSizePreset.lineHeightSp
+    val emoteHeightSp = fontSizeSp * 1.45f
+    val showTimestamps = settings.showTimestamps
+    val animateEmotes = settings.animateEmotes
 
-    val (annotated, inlineContent) = remember(message.id, message.segments) {
+    val (annotated, inlineContent) = remember(
+        message.id,
+        message.segments,
+        message.timestampMs,
+        fontSizeSp,
+        showTimestamps,
+        animateEmotes,
+    ) {
         val inlineMap = HashMap<String, InlineTextContent>()
         val text = buildAnnotatedString {
+            if (showTimestamps && message.timestampMs > 0L) {
+                val formattedTime = formatChatTimestamp(message.timestampMs)
+                if (formattedTime.isNotEmpty()) {
+                    withStyle(
+                        SpanStyle(
+                            color = NitroColors.TextMuted,
+                            fontSize = (fontSizeSp - 2f).coerceAtLeast(10f).sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    ) {
+                        append(formattedTime)
+                        append(" ")
+                    }
+                }
+            }
+
             if (message.isSystem) {
-                withStyle(SpanStyle(color = NitroColors.TextSecondary, fontSize = 13.sp)) {
+                withStyle(
+                    SpanStyle(
+                        color = NitroColors.TextSecondary,
+                        fontSize = (fontSizeSp - 1f).coerceAtLeast(11f).sp,
+                    ),
+                ) {
                     for (seg in message.segments) {
                         if (seg is ChatSegmentUi.Text) append(seg.text)
                     }
@@ -352,7 +471,7 @@ private fun ChatMessageRow(message: ChatMessageUi) {
                     inlineMap[badgeKey] = InlineTextContent(
                         placeholder = Placeholder(
                             width = (label.length * 8 + 10).sp,
-                            height = 16.sp,
+                            height = (fontSizeSp + 2f).sp,
                             placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
                         ),
                     ) {
@@ -395,20 +514,56 @@ private fun ChatMessageRow(message: ChatMessageUi) {
 
                         is ChatSegmentUi.Emote -> {
                             val key = "e-$idx-${seg.code}"
+                            val clampedRatio = seg.aspectRatio.coerceIn(0.75f, 3.5f)
+                            val widthSp = emoteHeightSp * clampedRatio
+                            val targetUrl = if (animateEmotes) {
+                                seg.url
+                            } else {
+                                seg.staticUrl?.takeIf { it.isNotBlank() } ?: seg.url
+                            }
                             appendInlineContent(key, "[${seg.code}]")
                             inlineMap[key] = InlineTextContent(
                                 placeholder = Placeholder(
-                                    width = 22.sp,
-                                    height = 22.sp,
+                                    width = widthSp.sp,
+                                    height = emoteHeightSp.sp,
                                     placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
                                 ),
                             ) {
-                                AsyncImage(
-                                    model = seg.url,
-                                    contentDescription = seg.code,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                                val imageModel: Any = if (animateEmotes) {
+                                    targetUrl
+                                } else {
+                                    remember(context, targetUrl) {
+                                        ImageRequest.Builder(context)
+                                            .data(targetUrl)
+                                            .decoderFactory(BitmapFactoryDecoder.Factory())
+                                            .build()
+                                    }
+                                }
+                                var loadFailed by remember(imageModel) { mutableStateOf(false) }
+                                if (loadFailed) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = seg.code,
+                                            color = NitroColors.TextSecondary,
+                                            fontSize = (fontSizeSp - 2f).coerceAtLeast(10f).sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Clip,
+                                        )
+                                    }
+                                } else {
+                                    AsyncImage(
+                                        model = imageModel,
+                                        contentDescription = seg.code,
+                                        contentScale = ContentScale.Fit,
+                                        onError = { loadFailed = true },
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(vertical = 1.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -422,11 +577,141 @@ private fun ChatMessageRow(message: ChatMessageUi) {
         text = annotated,
         inlineContent = inlineContent,
         style = MaterialTheme.typography.bodySmall.copy(
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            fontSize = fontSizeSp.sp,
+            lineHeight = lineHeightSp.sp,
         ),
         modifier = Modifier.fillMaxWidth(),
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatSettingsBottomSheet(
+    settings: ChatSettings,
+    onSelectFontSize: (ChatFontSizePreset) -> Unit,
+    onToggleTimestamps: (Boolean) -> Unit,
+    onToggleAnimateEmotes: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = NitroColors.Surface,
+        contentColor = NitroColors.TextPrimary,
+        scrimColor = NitroColors.CanvasBlack.copy(alpha = 0.72f),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Text(
+                text = "Chat Settings",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = NitroColors.TextPrimary,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = "Text size",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = NitroColors.TextPrimary,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ChatFontSizePreset.entries.forEach { preset ->
+                    val selected = preset == settings.fontSizePreset
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(CircleShape)
+                            .background(if (selected) Color.White else NitroColors.ChipSurface)
+                            .clickable { onSelectFontSize(preset) }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = preset.label,
+                            color = if (selected) NitroColors.Background else NitroColors.TextPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+            Spacer(modifier = Modifier.height(6.dp))
+
+            ChatSettingsToggleRow(
+                title = "Show timestamps",
+                subtitle = "Display local time (HH:mm) before messages",
+                checked = settings.showTimestamps,
+                onCheckedChange = onToggleTimestamps,
+            )
+
+            ChatSettingsToggleRow(
+                title = "Animate emotes",
+                subtitle = "Disable to render static emote frames",
+                checked = settings.animateEmotes,
+                onCheckedChange = onToggleAnimateEmotes,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatSettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = NitroColors.TextPrimary,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = subtitle,
+                color = NitroColors.TextSecondary,
+                fontSize = 12.5.sp,
+                lineHeight = 16.sp,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = NitroColors.TwitchPurplePrimary,
+                uncheckedThumbColor = NitroColors.TextSecondary,
+                uncheckedTrackColor = NitroColors.ChipSurface,
+                uncheckedBorderColor = NitroColors.HairlineStrong,
+            ),
+        )
+    }
 }
 
 private val FALLBACK_NAME_COLORS = listOf(

@@ -99,7 +99,7 @@ pub enum EmoteProvider {
     Ffz,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EmoteInfo {
     pub id: String,
     pub code: String,
@@ -107,6 +107,8 @@ pub struct EmoteInfo {
     pub url_1x: String,
     pub url_2x: String,
     pub url_3x: String,
+    pub static_url_2x: Option<String>,
+    pub aspect_ratio: f32,
     pub is_animated: bool,
     pub zero_width: bool,
 }
@@ -117,7 +119,7 @@ pub struct ChatBadge {
     pub version: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum ChatSegment {
     Text {
         text: String,
@@ -125,12 +127,14 @@ pub enum ChatSegment {
     Emote {
         code: String,
         url: String,
+        static_url: Option<String>,
+        aspect_ratio: f32,
         is_animated: bool,
         provider: EmoteProvider,
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChatMessage {
     pub id: String,
     pub channel: String,
@@ -146,6 +150,14 @@ pub struct ChatMessage {
     pub is_system: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatRoomState {
+    pub slow_mode_secs: u32,
+    pub followers_only_mins: Option<u32>,
+    pub subs_only: bool,
+    pub emote_only: bool,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ChatConnectionState {
     Connecting,
@@ -154,10 +166,11 @@ pub enum ChatConnectionState {
     Disconnected,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum ChatEvent {
     Message(Box<ChatMessage>),
     HistoryRefresh(Vec<ChatMessage>),
     StateChanged(ChatConnectionState),
+    RoomStateChanged(ChatRoomState),
     Notice(String),
 }

@@ -4,6 +4,8 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.twitchnitro.app.data.ChatFontSizePreset
+import com.twitchnitro.app.data.ChatSettings
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.suspendRunCatching
 import com.twitchnitro.app.player.PlayerPlaybackState
@@ -35,7 +37,13 @@ sealed interface ChatSegmentUi {
     data class Text(val text: String) : ChatSegmentUi
 
     @Immutable
-    data class Emote(val code: String, val url: String, val isAnimated: Boolean) : ChatSegmentUi
+    data class Emote(
+        val code: String,
+        val url: String,
+        val isAnimated: Boolean,
+        val staticUrl: String? = null,
+        val aspectRatio: Float = 1f,
+    ) : ChatSegmentUi
 }
 
 @Immutable
@@ -47,6 +55,15 @@ data class ChatMessageUi(
     val segments: List<ChatSegmentUi>,
     val isAction: Boolean,
     val isSystem: Boolean,
+    val timestampMs: Long = 0L,
+)
+
+@Immutable
+data class ChatRoomStateUi(
+    val slowModeSecs: Int = 0,
+    val followersOnlyMins: Int? = null,
+    val subsOnly: Boolean = false,
+    val emoteOnly: Boolean = false,
 )
 
 @Immutable
@@ -60,6 +77,8 @@ data class PlayerScreenUiState(
     val qualities: List<QualityOption> = emptyList(),
     val playback: PlayerPlaybackState = PlayerPlaybackState(),
     val chatState: FfiChatConnectionState = FfiChatConnectionState.CONNECTING,
+    val roomState: ChatRoomStateUi = ChatRoomStateUi(),
+    val chatSettings: ChatSettings = ChatSettings(),
     val messages: List<ChatMessageUi> = emptyList(),
     val canSendChat: Boolean = false,
     val chatError: String? = null,
@@ -89,6 +108,7 @@ class PlayerViewModel(
             isResolvingStream = !attachedOnInit,
             qualities = if (attachedOnInit) initialPlayback.availableQualities else emptyList(),
             playback = initialPlayback,
+            chatSettings = repo.chatSettings.value,
             canSendChat = repo.credentials.value != null,
         ),
     )
@@ -119,6 +139,11 @@ class PlayerViewModel(
                         qualities = syncedQualities,
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            repo.chatSettings.collect { settings ->
+                _uiState.update { it.copy(chatSettings = settings) }
             }
         }
         viewModelScope.launch {
@@ -267,11 +292,25 @@ class PlayerViewModel(
                     if (batch.isEmpty()) continue
 
                     var nextState = _uiState.value.chatState
+                    var nextRoomState = _uiState.value.roomState
                     val ops = ArrayList<ChatMergeOp>(batch.size)
 
                     for (event in batch) {
                         when (event) {
-                            is FfiChatEvent.StateChanged -> nextState = event.state
+                            is FfiChatEvent.StateChanged -> {
+                                nextState = event.state
+                                if (event.state == FfiChatConnectionState.DISCONNECTED) {
+                                    nextRoomState = ChatRoomStateUi()
+                                }
+                            }
+                            is FfiChatEvent.RoomStateChanged -> {
+                                nextRoomState = ChatRoomStateUi(
+                                    slowModeSecs = event.roomState.slowModeSecs.toInt(),
+                                    followersOnlyMins = event.roomState.followersOnlyMins?.toInt(),
+                                    subsOnly = event.roomState.subsOnly,
+                                    emoteOnly = event.roomState.emoteOnly,
+                                )
+                            }
                             is FfiChatEvent.Notice -> {
                                 val seq = noticeCounter.incrementAndGet()
                                 ops.add(
@@ -284,6 +323,7 @@ class PlayerViewModel(
                                             segments = listOf(ChatSegmentUi.Text(event.text)),
                                             isAction = false,
                                             isSystem = true,
+                                            timestampMs = System.currentTimeMillis(),
                                         ),
                                     ),
                                 )
@@ -305,6 +345,7 @@ class PlayerViewModel(
                     _uiState.update { state ->
                         state.copy(
                             chatState = nextState,
+                            roomState = nextRoomState,
                             messages = if (messagesChanged) rolling else state.messages,
                         )
                     }
@@ -347,6 +388,24 @@ class PlayerViewModel(
         _uiState.update { it.copy(showSideChatInLandscape = !it.showSideChatInLandscape) }
     }
 
+    fun setChatFontSize(preset: ChatFontSizePreset) {
+        viewModelScope.launch {
+            suspendRunCatching { repo.setChatFontSize(preset) }
+        }
+    }
+
+    fun setChatShowTimestamps(show: Boolean) {
+        viewModelScope.launch {
+            suspendRunCatching { repo.setChatShowTimestamps(show) }
+        }
+    }
+
+    fun setChatAnimateEmotes(animate: Boolean) {
+        viewModelScope.launch {
+            suspendRunCatching { repo.setChatAnimateEmotes(animate) }
+        }
+    }
+
     fun onComposerTextChange(text: String) {
         _uiState.update { it.copy(composerText = text, chatError = null) }
     }
@@ -384,11 +443,18 @@ class PlayerViewModel(
         segments = m.segments.map { seg ->
             when (seg) {
                 is FfiChatSegment.Text -> ChatSegmentUi.Text(seg.text)
-                is FfiChatSegment.Emote -> ChatSegmentUi.Emote(seg.code, seg.url, seg.isAnimated)
+                is FfiChatSegment.Emote -> ChatSegmentUi.Emote(
+                    code = seg.code,
+                    url = seg.url,
+                    isAnimated = seg.isAnimated,
+                    staticUrl = seg.staticUrl,
+                    aspectRatio = seg.aspectRatio.coerceIn(0.75f, 3.5f),
+                )
             }
         },
         isAction = m.isAction,
         isSystem = m.isSystem,
+        timestampMs = m.timestampMs.toLong(),
     )
 
     class Factory(
@@ -417,6 +483,24 @@ class PlayerViewModel(
     companion object {
         private const val MAX_CHAT_MESSAGES = 400
     }
+}
+
+internal fun formatRoomStateSummary(state: ChatRoomStateUi): String? {
+    val parts = buildList {
+        if (state.slowModeSecs > 0) {
+            add("Slow ${state.slowModeSecs}s")
+        }
+        state.followersOnlyMins?.let { mins ->
+            add(if (mins > 0) "Followers-only (${mins}m)" else "Followers-only")
+        }
+        if (state.subsOnly) {
+            add("Sub-only")
+        }
+        if (state.emoteOnly) {
+            add("Emote-only")
+        }
+    }
+    return if (parts.isEmpty()) null else parts.joinToString(" · ")
 }
 
 fun formatQualityLabel(rawName: String, isAudioOnly: Boolean): String {

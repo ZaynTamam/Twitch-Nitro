@@ -26,6 +26,7 @@ class NitroRepository(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tokenStore = SecureTokenStore(context.applicationContext)
     private val localFollowStore = LocalFollowStore(context.applicationContext)
+    private val chatSettingsStore = ChatSettingsStore(context.applicationContext)
     private val client: NitroClient by lazy { NitroClient() }
 
     private val _credentials = MutableStateFlow<StoredCredentials?>(null)
@@ -33,6 +34,9 @@ class NitroRepository(context: Context) {
 
     private val _localFavorites = MutableStateFlow<List<SavedFavoriteChannel>>(emptyList())
     val localFavorites: StateFlow<List<SavedFavoriteChannel>> = _localFavorites.asStateFlow()
+
+    private val _chatSettings = MutableStateFlow(ChatSettings())
+    val chatSettings: StateFlow<ChatSettings> = _chatSettings.asStateFlow()
 
     @Volatile
     private var pendingPkce: PendingPkceState? = null
@@ -46,6 +50,11 @@ class NitroRepository(context: Context) {
         scope.launch {
             localFollowStore.favoritesFlow.collect { favorites ->
                 _localFavorites.value = favorites
+            }
+        }
+        scope.launch {
+            chatSettingsStore.settingsFlow.collect { settings ->
+                _chatSettings.value = settings
             }
         }
     }
@@ -140,6 +149,21 @@ class NitroRepository(context: Context) {
             localFollowStore.saveFavorites(updated)
             isNowFollowing
         }
+
+    suspend fun setChatFontSize(preset: ChatFontSizePreset) = withContext(Dispatchers.IO) {
+        _chatSettings.value = _chatSettings.value.copy(fontSizePreset = preset)
+        chatSettingsStore.setFontSizePreset(preset)
+    }
+
+    suspend fun setChatShowTimestamps(show: Boolean) = withContext(Dispatchers.IO) {
+        _chatSettings.value = _chatSettings.value.copy(showTimestamps = show)
+        chatSettingsStore.setShowTimestamps(show)
+    }
+
+    suspend fun setChatAnimateEmotes(animate: Boolean) = withContext(Dispatchers.IO) {
+        _chatSettings.value = _chatSettings.value.copy(animateEmotes = animate)
+        chatSettingsStore.setAnimateEmotes(animate)
+    }
 
     suspend fun fetchPublicTopStreams(
         limit: UInt = 30u,
