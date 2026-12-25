@@ -1,5 +1,6 @@
 package com.twitchnitro.app
 
+import androidx.compose.ui.graphics.Color
 import com.twitchnitro.app.data.AppSettings
 import com.twitchnitro.app.data.BACKUP_SCHEMA_VERSION
 import com.twitchnitro.app.data.ChatFontSizePreset
@@ -43,6 +44,7 @@ import com.twitchnitro.app.player.shouldAllowLongPressPreview
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatChatTimestamp
 import com.twitchnitro.app.ui.components.formatViewerCount
+import com.twitchnitro.app.ui.screens.ChannelScheduleSegmentUi
 import com.twitchnitro.app.ui.screens.ChatMergeOp
 import com.twitchnitro.app.ui.screens.ChatMessageUi
 import com.twitchnitro.app.ui.screens.ChatRoomStateUi
@@ -50,10 +52,20 @@ import com.twitchnitro.app.ui.screens.ChatSegmentUi
 import com.twitchnitro.app.ui.screens.LiveChannelUi
 import com.twitchnitro.app.ui.screens.canAttachToEngine
 import com.twitchnitro.app.ui.screens.deriveHomeCategoryChips
+import com.twitchnitro.app.ui.screens.filterUpcomingScheduleSegments
+import com.twitchnitro.app.ui.screens.formatFollowerCount
+import com.twitchnitro.app.ui.screens.formatLastLiveDate
 import com.twitchnitro.app.ui.screens.formatLiveUptime
+import com.twitchnitro.app.ui.screens.formatMediaDuration
+import com.twitchnitro.app.ui.screens.formatNextStreamHeadline
 import com.twitchnitro.app.ui.screens.formatQualityLabel
+import com.twitchnitro.app.ui.screens.formatRelativeDate
 import com.twitchnitro.app.ui.screens.formatRoomStateSummary
+import com.twitchnitro.app.ui.screens.formatScheduleDayHeader
+import com.twitchnitro.app.ui.screens.formatScheduleTimeRange
+import com.twitchnitro.app.ui.screens.isSafeExternalHttpsUrl
 import com.twitchnitro.app.ui.screens.mergeChatBuffer
+import com.twitchnitro.app.ui.screens.parsePrimaryColorHex
 import com.twitchnitro.app.ui.screens.parseStartedAtEpochMs
 import com.twitchnitro.app.ui.theme.FloatingBarScrollState
 import com.twitchnitro.app.ui.theme.bottomBarTranslationFraction
@@ -63,6 +75,7 @@ import com.twitchnitro.app.ui.theme.playerBodyAlpha
 import com.twitchnitro.app.ui.theme.playerCornerRadiusDp
 import com.twitchnitro.app.ui.theme.reduceFloatingBarScroll
 import java.io.ByteArrayInputStream
+import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -894,5 +907,93 @@ class ViewerCountFormatTest {
         val safeDepth = 8
         val safeNested = """{"schemaVersion":1,"extra":""" + "[".repeat(safeDepth) + "]".repeat(safeDepth) + "}"
         assertTrue(decodeBackupJson(safeNested).isSuccess)
+    }
+
+    @Test
+    fun channelFormattersHandleDurationFollowersPrimaryColorAndSafeHttpsLinks() {
+        // Duration formatting
+        assertEquals("0:00", formatMediaDuration(-5L))
+        assertEquals("0:00", formatMediaDuration(0L))
+        assertEquals("0:45", formatMediaDuration(45L))
+        assertEquals("10:05", formatMediaDuration(605L))
+        assertEquals("3:47:46", formatMediaDuration(13_666L))
+
+        // Follower count formatting
+        assertEquals("0", formatFollowerCount(-1L))
+        assertEquals("420", formatFollowerCount(420L))
+        assertEquals("1.5K", formatFollowerCount(1_500L))
+        assertEquals("179.2K", formatFollowerCount(179_200L))
+        assertEquals("1.2M", formatFollowerCount(1_200_000L))
+        assertEquals("11.3M", formatFollowerCount(11_279_161L))
+
+        // Primary color hex parsing with safe fallback
+        val fallback = Color(0xFF9146FF)
+        assertEquals(Color(0xFFFF38DB), parsePrimaryColorHex("FF38DB", fallback))
+        assertEquals(Color(0xFF9146FF), parsePrimaryColorHex("#9146ff", fallback))
+        assertEquals(fallback, parsePrimaryColorHex(null, fallback))
+        assertEquals(fallback, parsePrimaryColorHex("", fallback))
+        assertEquals(fallback, parsePrimaryColorHex("#FFF", fallback))
+        assertEquals(fallback, parsePrimaryColorHex("ZZZZZZ", fallback))
+
+        // Strict https:// guard for external panel & media links
+        assertTrue(isSafeExternalHttpsUrl("https://www.twitch.tv/videos/12345"))
+        assertTrue(isSafeExternalHttpsUrl("https://ironmouse.com/merch"))
+        assertFalse(isSafeExternalHttpsUrl("http://insecure.example.com"))
+        assertFalse(isSafeExternalHttpsUrl("javascript:alert(1)"))
+        assertFalse(isSafeExternalHttpsUrl("file:///etc/passwd"))
+        assertFalse(isSafeExternalHttpsUrl("intent://foo"))
+        assertFalse(isSafeExternalHttpsUrl("https://"))
+        assertFalse(isSafeExternalHttpsUrl(""))
+        assertFalse(isSafeExternalHttpsUrl(null))
+
+        // Schedule & relative date helpers
+        val nowMs = 1_798_200_000_000L // 2026-12-25T12:00:00Z
+        assertEquals("2h ago", formatRelativeDate("2026-12-25T10:00:00Z", nowMs))
+        assertEquals("Yesterday", formatRelativeDate("2026-12-24T08:00:00Z", nowMs))
+        assertEquals("3 days ago", formatRelativeDate("2026-12-22T08:00:00Z", nowMs))
+        assertEquals("", formatRelativeDate("invalid-ts", nowMs))
+
+        val today = LocalDate.of(2026, 12, 25)
+        assertEquals("Today", formatScheduleDayHeader("2026-12-25T18:00:00Z", ZoneOffset.UTC, today))
+        assertEquals("Tomorrow", formatScheduleDayHeader("2026-12-26T02:00:00Z", ZoneOffset.UTC, today))
+        assertEquals("Sunday, Dec 27", formatScheduleDayHeader("2026-12-27T02:00:00Z", ZoneOffset.UTC, today))
+        assertEquals("02:00 - 10:00", formatScheduleTimeRange("2026-12-26T02:00:00Z", "2026-12-26T10:00:00Z", ZoneOffset.UTC))
+        assertEquals("02:00", formatScheduleTimeRange("2026-12-26T02:00:00Z", null, ZoneOffset.UTC))
+        assertEquals(
+            "shroud's next stream is on Dec 26 at 02:00.",
+            formatNextStreamHeadline("shroud", "2026-12-26T02:00:00Z", ZoneOffset.UTC),
+        )
+        assertEquals("Last live Dec 19", formatLastLiveDate("2026-12-19T18:00:00Z", ZoneOffset.UTC))
+        assertNull(formatLastLiveDate("", ZoneOffset.UTC))
+
+        // Past schedule segments must be filtered out while active/upcoming segments stay sorted
+        val mixedSchedule = listOf(
+            ChannelScheduleSegmentUi(
+                id = "past-1",
+                title = "Past Stream",
+                startTime = "2026-12-21T02:00:00Z",
+                endTime = "2026-12-21T10:00:00Z",
+                categoryName = null,
+                isCancelled = false,
+            ),
+            ChannelScheduleSegmentUi(
+                id = "future-2",
+                title = "Sunday Stream",
+                startTime = "2026-12-27T02:00:00Z",
+                endTime = "2026-12-27T10:00:00Z",
+                categoryName = "Valorant",
+                isCancelled = false,
+            ),
+            ChannelScheduleSegmentUi(
+                id = "future-1",
+                title = "Tomorrow Stream",
+                startTime = "2026-12-26T02:00:00Z",
+                endTime = "2026-12-26T10:00:00Z",
+                categoryName = null,
+                isCancelled = false,
+            ),
+        )
+        val upcoming = filterUpcomingScheduleSegments(mixedSchedule, nowMs)
+        assertEquals(listOf("future-1", "future-2"), upcoming.map { it.id })
     }
 }

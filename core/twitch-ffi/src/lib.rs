@@ -5,7 +5,8 @@ use std::time::Duration;
 use twitch_core::error::CoreError;
 use twitch_core::irc::{ChatAuth, ChatSessionHandle};
 use twitch_core::models::{
-    AuthSession, AuthUser, CategoryInfo, ChannelSearchItem, ChatBadge, ChatConnectionState,
+    AuthSession, AuthUser, CategoryInfo, ChannelClip, ChannelPanel, ChannelProfile,
+    ChannelScheduleSegment, ChannelSearchItem, ChannelVideo, ChatBadge, ChatConnectionState,
     ChatEvent, ChatMessage, ChatRoomState, ChatSegment, DeviceCodeChallenge, EmoteProvider,
     LiveChannel, PkceAuthRequest, ResolvedStream, StreamVariant,
 };
@@ -140,6 +141,65 @@ pub struct FfiCategory {
     pub box_art_url: String,
     pub viewers_count: u64,
     pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiChannelPanel {
+    pub title: String,
+    pub description: String,
+    pub image_url: Option<String>,
+    pub link_url: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiChannelProfile {
+    pub broadcaster_id: String,
+    pub login: String,
+    pub display_name: String,
+    pub avatar_url: String,
+    pub banner_url: Option<String>,
+    pub primary_color_hex: Option<String>,
+    pub description: String,
+    pub is_partner: bool,
+    pub follower_count: u64,
+    pub is_live: bool,
+    pub live_stream: Option<FfiLiveChannel>,
+    pub panels: Vec<FfiChannelPanel>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiChannelVideo {
+    pub id: String,
+    pub title: String,
+    pub thumbnail_url: String,
+    pub length_seconds: u64,
+    pub view_count: u64,
+    pub created_at: String,
+    pub game_name: Option<String>,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiChannelClip {
+    pub slug: String,
+    pub title: String,
+    pub thumbnail_url: String,
+    pub duration_seconds: u32,
+    pub view_count: u64,
+    pub created_at: String,
+    pub game_name: Option<String>,
+    pub curator_name: Option<String>,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiChannelScheduleSegment {
+    pub id: String,
+    pub title: String,
+    pub start_time: String,
+    pub end_time: Option<String>,
+    pub category_name: Option<String>,
+    pub is_cancelled: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -373,6 +433,40 @@ impl NitroClient {
         Ok(list.into_iter().map(Into::into).collect())
     }
 
+    pub async fn fetch_channel_profile(
+        &self,
+        login: String,
+    ) -> Result<FfiChannelProfile, FfiError> {
+        Ok(self.core.fetch_channel_profile(&login).await?.into())
+    }
+
+    pub async fn fetch_channel_videos(
+        &self,
+        login: String,
+        limit: u32,
+    ) -> Result<Vec<FfiChannelVideo>, FfiError> {
+        let list = self.core.fetch_channel_videos(&login, limit).await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn fetch_channel_clips(
+        &self,
+        login: String,
+        limit: u32,
+    ) -> Result<Vec<FfiChannelClip>, FfiError> {
+        let list = self.core.fetch_channel_clips(&login, limit).await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn fetch_channel_schedule(
+        &self,
+        login: String,
+        limit: u32,
+    ) -> Result<Vec<FfiChannelScheduleSegment>, FfiError> {
+        let list = self.core.fetch_channel_schedule(&login, limit).await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
     pub async fn search_channels(
         &self,
         query: String,
@@ -561,6 +655,80 @@ impl From<CategoryInfo> for FfiCategory {
             box_art_url: v.box_art_url,
             viewers_count: v.viewers_count,
             tags: v.tags,
+        }
+    }
+}
+
+impl From<ChannelPanel> for FfiChannelPanel {
+    fn from(v: ChannelPanel) -> Self {
+        Self {
+            title: v.title,
+            description: v.description,
+            image_url: v.image_url,
+            link_url: v.link_url,
+        }
+    }
+}
+
+impl From<ChannelProfile> for FfiChannelProfile {
+    fn from(v: ChannelProfile) -> Self {
+        Self {
+            broadcaster_id: v.broadcaster_id,
+            login: v.login,
+            display_name: v.display_name,
+            avatar_url: v.avatar_url,
+            banner_url: v.banner_url,
+            primary_color_hex: v.primary_color_hex,
+            description: v.description,
+            is_partner: v.is_partner,
+            follower_count: v.follower_count,
+            is_live: v.is_live,
+            live_stream: v.live_stream.map(Into::into),
+            panels: v.panels.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<ChannelVideo> for FfiChannelVideo {
+    fn from(v: ChannelVideo) -> Self {
+        Self {
+            id: v.id,
+            title: v.title,
+            thumbnail_url: v.thumbnail_url,
+            length_seconds: v.length_seconds,
+            view_count: v.view_count,
+            created_at: v.created_at,
+            game_name: v.game_name,
+            url: v.url,
+        }
+    }
+}
+
+impl From<ChannelClip> for FfiChannelClip {
+    fn from(v: ChannelClip) -> Self {
+        Self {
+            slug: v.slug,
+            title: v.title,
+            thumbnail_url: v.thumbnail_url,
+            duration_seconds: v.duration_seconds,
+            view_count: v.view_count,
+            created_at: v.created_at,
+            game_name: v.game_name,
+            curator_name: v.curator_name,
+            url: v.url,
+        }
+    }
+}
+
+impl From<ChannelScheduleSegment> for FfiChannelScheduleSegment {
+    fn from(v: ChannelScheduleSegment) -> Self {
+        Self {
+            id: v.id,
+            title: v.title,
+            start_time: v.start_time,
+            end_time: v.end_time,
+            category_name: v.category_name,
+            is_cancelled: v.is_cancelled,
         }
     }
 }

@@ -1,6 +1,9 @@
 use crate::config::{TWITCH_GQL_URL as GQL_URL, TWITCH_HELIX_BASE as HELIX_BASE, TWITCH_WEB_CLIENT_ID};
 use crate::error::CoreError;
-use crate::models::{AuthUser, CategoryInfo, ChannelSearchItem, LiveChannel};
+use crate::models::{
+    AuthUser, CategoryInfo, ChannelClip, ChannelPanel, ChannelProfile, ChannelScheduleSegment,
+    ChannelSearchItem, ChannelVideo, LiveChannel,
+};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashSet;
@@ -1102,6 +1105,719 @@ pub async fn get_public_live_streams_by_logins(
     Ok(all_live)
 }
 
+// --- Public read-only Channel Profile, Videos, Clips, and Schedule (E1A) ---
+
+#[derive(Deserialize)]
+struct GqlChannelProfileResponse {
+    #[serde(default)]
+    data: Option<GqlChannelProfileData>,
+}
+
+#[derive(Deserialize)]
+struct GqlChannelProfileData {
+    #[serde(default)]
+    user: Option<GqlChannelProfileUser>,
+}
+
+#[derive(Deserialize)]
+struct GqlFollowersNode {
+    #[serde(
+        default,
+        rename = "totalCount",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    total_count: u64,
+}
+
+#[derive(Deserialize)]
+struct GqlDefaultPanelNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    title: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    description: String,
+    #[serde(default, rename = "imageURL")]
+    image_url: Option<String>,
+    #[serde(default, rename = "linkURL")]
+    link_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GqlChannelProfileUser {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    login: String,
+    #[serde(
+        default,
+        rename = "displayName",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    display_name: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    description: String,
+    #[serde(
+        default,
+        rename = "profileImageURL",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    profile_image_url: String,
+    #[serde(default, rename = "bannerImageURL")]
+    banner_image_url: Option<String>,
+    #[serde(default, rename = "primaryColorHex")]
+    primary_color_hex: Option<String>,
+    #[serde(default)]
+    roles: Option<GqlBroadcasterRoles>,
+    #[serde(default)]
+    followers: Option<GqlFollowersNode>,
+    #[serde(default)]
+    stream: Option<GqlUserStreamNode>,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    panels: Vec<Option<GqlDefaultPanelNode>>,
+}
+
+#[derive(Deserialize)]
+struct GqlChannelVideosResponse {
+    #[serde(default)]
+    data: Option<GqlChannelVideosData>,
+}
+
+#[derive(Deserialize)]
+struct GqlChannelVideosData {
+    #[serde(default)]
+    user: Option<GqlChannelVideosUser>,
+}
+
+#[derive(Deserialize)]
+struct GqlChannelVideosUser {
+    #[serde(default)]
+    videos: Option<GqlVideosConnection>,
+}
+
+#[derive(Deserialize)]
+struct GqlVideosConnection {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    edges: Vec<GqlVideoEdge>,
+}
+
+#[derive(Deserialize)]
+struct GqlVideoEdge {
+    #[serde(default)]
+    node: Option<GqlVideoNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlVideoNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    title: String,
+    #[serde(
+        default,
+        rename = "previewThumbnailURL",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    preview_thumbnail_url: String,
+    #[serde(
+        default,
+        rename = "lengthSeconds",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    length_seconds: u64,
+    #[serde(
+        default,
+        rename = "viewCount",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    view_count: u64,
+    #[serde(
+        default,
+        rename = "createdAt",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    created_at: String,
+    #[serde(default)]
+    game: Option<GqlStreamGame>,
+}
+
+#[derive(Deserialize)]
+struct GqlChannelClipsResponse {
+    #[serde(default)]
+    data: Option<GqlChannelClipsData>,
+}
+
+#[derive(Deserialize)]
+struct GqlChannelClipsData {
+    #[serde(default)]
+    user: Option<GqlChannelClipsUser>,
+}
+
+#[derive(Deserialize)]
+struct GqlChannelClipsUser {
+    #[serde(default)]
+    clips: Option<GqlClipsConnection>,
+}
+
+#[derive(Deserialize)]
+struct GqlClipsConnection {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    edges: Vec<GqlClipEdge>,
+}
+
+#[derive(Deserialize)]
+struct GqlClipEdge {
+    #[serde(default)]
+    node: Option<GqlClipNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlClipCurator {
+    #[serde(
+        default,
+        rename = "displayName",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    display_name: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct GqlClipNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    slug: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    title: String,
+    #[serde(
+        default,
+        rename = "thumbnailURL",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    thumbnail_url: String,
+    #[serde(
+        default,
+        rename = "durationSeconds",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    duration_seconds: u32,
+    #[serde(
+        default,
+        rename = "viewCount",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    view_count: u64,
+    #[serde(
+        default,
+        rename = "createdAt",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    created_at: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    url: String,
+    #[serde(default)]
+    game: Option<GqlStreamGame>,
+    #[serde(default)]
+    curator: Option<GqlClipCurator>,
+}
+
+#[derive(Deserialize)]
+struct GqlChannelScheduleResponse {
+    #[serde(default)]
+    data: Option<GqlChannelScheduleData>,
+}
+
+#[derive(Deserialize)]
+struct GqlChannelScheduleData {
+    #[serde(default)]
+    user: Option<GqlChannelScheduleUser>,
+}
+
+#[derive(Deserialize)]
+struct GqlChannelScheduleUser {
+    #[serde(default)]
+    channel: Option<GqlChannelScheduleContainer>,
+}
+
+#[derive(Deserialize)]
+struct GqlChannelScheduleContainer {
+    #[serde(default)]
+    schedule: Option<GqlScheduleNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlScheduleNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    segments: Vec<Option<GqlScheduleSegmentNode>>,
+}
+
+#[derive(Deserialize)]
+struct GqlScheduleCategory {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct GqlScheduleSegmentNode {
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    title: String,
+    #[serde(
+        default,
+        rename = "startAt",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    start_at: String,
+    #[serde(default, rename = "endAt")]
+    end_at: Option<String>,
+    #[serde(
+        default,
+        rename = "isCancelled",
+        deserialize_with = "crate::deserialize_null_default"
+    )]
+    is_cancelled: bool,
+    #[serde(default, deserialize_with = "crate::deserialize_null_default")]
+    categories: Vec<Option<GqlScheduleCategory>>,
+}
+
+fn non_empty_trimmed(opt: Option<String>) -> Option<String> {
+    opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn parse_channel_profile_payload(body: &str, fallback_login: &str) -> Result<ChannelProfile, CoreError> {
+    let parsed: GqlChannelProfileResponse = serde_json::from_str(body)?;
+    let user = parsed
+        .data
+        .and_then(|d| d.user)
+        .ok_or_else(|| CoreError::Decode(format!("channel '{fallback_login}' not found")))?;
+
+    let login = if !user.login.trim().is_empty() {
+        user.login.trim().to_ascii_lowercase()
+    } else {
+        fallback_login.trim().to_ascii_lowercase()
+    };
+    let display_name = if !user.display_name.trim().is_empty() {
+        user.display_name.trim().to_string()
+    } else {
+        login.clone()
+    };
+    let is_partner = user.roles.map(|r| r.is_partner).unwrap_or(false);
+    let follower_count = user.followers.map(|f| f.total_count).unwrap_or(0);
+    let banner_url = non_empty_trimmed(user.banner_image_url);
+    let primary_color_hex = non_empty_trimmed(user.primary_color_hex);
+
+    let live_stream = user.stream.map(|s| {
+        let game_name = s
+            .game
+            .map(|g| g.display_name)
+            .filter(|g| !g.trim().is_empty())
+            .unwrap_or_else(|| "Just Chatting".to_string());
+        LiveChannel {
+            broadcaster_id: user.id.clone(),
+            broadcaster_login: login.clone(),
+            broadcaster_name: display_name.clone(),
+            title: s.title,
+            game_name,
+            viewer_count: s.viewers_count,
+            thumbnail_url: format_thumbnail_url(&s.preview_image_url, 640, 360),
+            avatar_url: user.profile_image_url.clone(),
+            started_at: s.created_at,
+            is_mature: false,
+            is_partner,
+        }
+    });
+    let is_live = live_stream.is_some();
+
+    let mut panels = Vec::new();
+    for panel in user.panels.into_iter().flatten() {
+        let title = panel.title.trim().to_string();
+        let description = panel.description.trim().to_string();
+        let image_url = non_empty_trimmed(panel.image_url);
+        let link_url = non_empty_trimmed(panel.link_url);
+        if title.is_empty() && description.is_empty() && image_url.is_none() {
+            continue;
+        }
+        panels.push(ChannelPanel {
+            title,
+            description,
+            image_url,
+            link_url,
+        });
+    }
+
+    Ok(ChannelProfile {
+        broadcaster_id: user.id,
+        login,
+        display_name,
+        avatar_url: user.profile_image_url,
+        banner_url,
+        primary_color_hex,
+        description: user.description.trim().to_string(),
+        is_partner,
+        follower_count,
+        is_live,
+        live_stream,
+        panels,
+    })
+}
+
+fn parse_channel_videos_payload(body: &str) -> Result<Vec<ChannelVideo>, CoreError> {
+    let parsed: GqlChannelVideosResponse = serde_json::from_str(body)?;
+    let edges = parsed
+        .data
+        .and_then(|d| d.user)
+        .and_then(|u| u.videos)
+        .map(|v| v.edges)
+        .unwrap_or_default();
+
+    let mut videos = Vec::with_capacity(edges.len());
+    for edge in edges {
+        let Some(node) = edge.node else {
+            continue;
+        };
+        let id = node.id.trim().to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let game_name = node
+            .game
+            .map(|g| g.display_name.trim().to_string())
+            .filter(|g| !g.is_empty());
+        let url = format!("https://www.twitch.tv/videos/{id}");
+        videos.push(ChannelVideo {
+            id,
+            title: node.title.trim().to_string(),
+            thumbnail_url: format_thumbnail_url(&node.preview_thumbnail_url, 640, 360),
+            length_seconds: node.length_seconds,
+            view_count: node.view_count,
+            created_at: node.created_at,
+            game_name,
+            url,
+        });
+    }
+    Ok(videos)
+}
+
+fn parse_channel_clips_payload(body: &str) -> Result<Vec<ChannelClip>, CoreError> {
+    let parsed: GqlChannelClipsResponse = serde_json::from_str(body)?;
+    let edges = parsed
+        .data
+        .and_then(|d| d.user)
+        .and_then(|u| u.clips)
+        .map(|c| c.edges)
+        .unwrap_or_default();
+
+    let mut clips = Vec::with_capacity(edges.len());
+    for edge in edges {
+        let Some(node) = edge.node else {
+            continue;
+        };
+        let slug = node.slug.trim().to_string();
+        if slug.is_empty() {
+            continue;
+        }
+        let game_name = node
+            .game
+            .map(|g| g.display_name.trim().to_string())
+            .filter(|g| !g.is_empty());
+        let curator_name = node.curator.and_then(|c| {
+            let d = c.display_name.trim();
+            if !d.is_empty() {
+                Some(d.to_string())
+            } else {
+                let l = c.login.trim();
+                if !l.is_empty() {
+                    Some(l.to_string())
+                } else {
+                    None
+                }
+            }
+        });
+        let url = if !node.url.trim().is_empty() {
+            node.url.trim().to_string()
+        } else {
+            format!("https://clips.twitch.tv/{slug}")
+        };
+        clips.push(ChannelClip {
+            slug,
+            title: node.title.trim().to_string(),
+            thumbnail_url: node.thumbnail_url,
+            duration_seconds: node.duration_seconds,
+            view_count: node.view_count,
+            created_at: node.created_at,
+            game_name,
+            curator_name,
+            url,
+        });
+    }
+    Ok(clips)
+}
+
+fn parse_channel_schedule_payload(
+    body: &str,
+    limit: usize,
+) -> Result<Vec<ChannelScheduleSegment>, CoreError> {
+    let parsed: GqlChannelScheduleResponse = serde_json::from_str(body)?;
+    let raw_segments = parsed
+        .data
+        .and_then(|d| d.user)
+        .and_then(|u| u.channel)
+        .and_then(|c| c.schedule)
+        .map(|s| s.segments)
+        .unwrap_or_default();
+
+    let mut segments = Vec::with_capacity(raw_segments.len().min(limit));
+    for seg in raw_segments.into_iter().flatten() {
+        if segments.len() >= limit {
+            break;
+        }
+        if seg.start_at.trim().is_empty() {
+            continue;
+        }
+        let category_name = seg
+            .categories
+            .into_iter()
+            .flatten()
+            .map(|c| c.name.trim().to_string())
+            .find(|name| !name.is_empty());
+        let id = if !seg.id.trim().is_empty() {
+            seg.id.trim().to_string()
+        } else {
+            seg.start_at.trim().to_string()
+        };
+        segments.push(ChannelScheduleSegment {
+            id,
+            title: seg.title.trim().to_string(),
+            start_time: seg.start_at.trim().to_string(),
+            end_time: non_empty_trimmed(seg.end_at),
+            category_name,
+            is_cancelled: seg.is_cancelled,
+        });
+    }
+    Ok(segments)
+}
+
+pub async fn get_channel_profile(
+    http: &reqwest::Client,
+    login: &str,
+) -> Result<ChannelProfile, CoreError> {
+    let cleaned = login.trim().to_ascii_lowercase();
+    if cleaned.is_empty() {
+        return Err(CoreError::InvalidInput("channel login is required".into()));
+    }
+
+    let gql = r#"
+        query ChannelProfile($login: String!) {
+            user(login: $login) {
+                id
+                login
+                displayName
+                description
+                profileImageURL(width: 300)
+                bannerImageURL
+                primaryColorHex
+                roles { isPartner }
+                followers { totalCount }
+                stream {
+                    title
+                    viewersCount
+                    createdAt
+                    previewImageURL(width: 640, height: 360)
+                    game { displayName }
+                }
+                panels {
+                    ... on DefaultPanel {
+                        title
+                        description
+                        imageURL
+                        linkURL
+                    }
+                }
+            }
+        }
+    "#;
+
+    let resp = http
+        .post(GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": gql,
+            "variables": { "login": cleaned }
+        }))
+        .send()
+        .await?;
+
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: status.as_u16(),
+            message: body,
+        });
+    }
+
+    parse_channel_profile_payload(&body, &cleaned)
+}
+
+pub async fn get_channel_videos(
+    http: &reqwest::Client,
+    login: &str,
+    limit: u32,
+) -> Result<Vec<ChannelVideo>, CoreError> {
+    let cleaned = login.trim().to_ascii_lowercase();
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    let first = limit.clamp(1, 30);
+
+    let gql = r#"
+        query ChannelVideos($login: String!, $first: Int!) {
+            user(login: $login) {
+                videos(first: $first, type: ARCHIVE, sort: TIME) {
+                    edges {
+                        node {
+                            id
+                            title
+                            previewThumbnailURL(width: 640, height: 360)
+                            lengthSeconds
+                            viewCount
+                            createdAt
+                            game { displayName }
+                        }
+                    }
+                }
+            }
+        }
+    "#;
+
+    let resp = http
+        .post(GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": gql,
+            "variables": { "login": cleaned, "first": first }
+        }))
+        .send()
+        .await?;
+
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: status.as_u16(),
+            message: body,
+        });
+    }
+
+    parse_channel_videos_payload(&body)
+}
+
+pub async fn get_channel_clips(
+    http: &reqwest::Client,
+    login: &str,
+    limit: u32,
+) -> Result<Vec<ChannelClip>, CoreError> {
+    let cleaned = login.trim().to_ascii_lowercase();
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    let first = limit.clamp(1, 30);
+
+    let gql = r#"
+        query ChannelClips($login: String!, $first: Int!) {
+            user(login: $login) {
+                clips(first: $first, criteria: { period: LAST_MONTH }) {
+                    edges {
+                        node {
+                            slug
+                            title
+                            thumbnailURL
+                            durationSeconds
+                            viewCount
+                            createdAt
+                            url
+                            game { displayName }
+                            curator { displayName login }
+                        }
+                    }
+                }
+            }
+        }
+    "#;
+
+    let resp = http
+        .post(GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": gql,
+            "variables": { "login": cleaned, "first": first }
+        }))
+        .send()
+        .await?;
+
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: status.as_u16(),
+            message: body,
+        });
+    }
+
+    parse_channel_clips_payload(&body)
+}
+
+pub async fn get_channel_schedule(
+    http: &reqwest::Client,
+    login: &str,
+    limit: u32,
+) -> Result<Vec<ChannelScheduleSegment>, CoreError> {
+    let cleaned = login.trim().to_ascii_lowercase();
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    let max_items = limit.clamp(1, 30) as usize;
+
+    let gql = r#"
+        query ChannelSchedule($login: String!) {
+            user(login: $login) {
+                channel {
+                    schedule {
+                        segments {
+                            id
+                            title
+                            startAt
+                            endAt
+                            isCancelled
+                            categories { name }
+                        }
+                    }
+                }
+            }
+        }
+    "#;
+
+    let resp = http
+        .post(GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": gql,
+            "variables": { "login": cleaned }
+        }))
+        .send()
+        .await?;
+
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: status.as_u16(),
+            message: body,
+        });
+    }
+
+    parse_channel_schedule_payload(&body, max_items)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1314,5 +2030,146 @@ mod tests {
         assert_eq!(normalize_gql_language(Some("")), None);
         assert_eq!(normalize_gql_language(Some("123")), None);
         assert_eq!(normalize_gql_language(None), None);
+    }
+
+    #[test]
+    fn channel_profile_payload_parses_live_panels_and_nulls() {
+        let payload = r#"{
+            "data": {
+                "user": {
+                    "id": "175831187",
+                    "login": "ironmouse",
+                    "displayName": "ironmouse",
+                    "description": "Demon Queen",
+                    "profileImageURL": "https://static-cdn.jtvnw.net/avatar.png",
+                    "bannerImageURL": "https://static-cdn.jtvnw.net/banner.jpg",
+                    "primaryColorHex": "FF38DB",
+                    "roles": { "isPartner": true },
+                    "followers": { "totalCount": 2569241 },
+                    "stream": {
+                        "title": "Holiday Stream",
+                        "viewersCount": 14200,
+                        "createdAt": "2026-12-25T10:00:00Z",
+                        "previewImageURL": "https://static-cdn.jtvnw.net/prev-{width}x{height}.jpg",
+                        "game": { "displayName": "Just Chatting" }
+                    },
+                    "panels": [
+                        { "title": null, "description": null, "imageURL": null, "linkURL": null },
+                        { "title": "Merch", "description": "Official shop", "imageURL": "https://panels.twitch.tv/p.png", "linkURL": "https://ironmouse.com" }
+                    ]
+                }
+            }
+        }"#;
+        let profile = parse_channel_profile_payload(payload, "ironmouse").expect("valid profile");
+        assert_eq!(profile.login, "ironmouse");
+        assert!(profile.is_partner);
+        assert_eq!(profile.follower_count, 2_569_241);
+        assert!(profile.is_live);
+        assert_eq!(
+            profile.live_stream.as_ref().map(|s| s.title.as_str()),
+            Some("Holiday Stream")
+        );
+        assert_eq!(profile.panels.len(), 1);
+        assert_eq!(profile.panels[0].title, "Merch");
+        assert_eq!(
+            profile.panels[0].link_url.as_deref(),
+            Some("https://ironmouse.com")
+        );
+    }
+
+    #[test]
+    fn channel_videos_clips_and_schedule_tolerate_nulls_and_empty_schedule() {
+        let videos_json = r#"{
+            "data": {
+                "user": {
+                    "videos": {
+                        "edges": [
+                            {
+                                "node": {
+                                    "id": "2968320989",
+                                    "title": "Holiday VOD",
+                                    "previewThumbnailURL": "https://static-cdn.jtvnw.net/v-{width}x{height}.jpg",
+                                    "lengthSeconds": 13666,
+                                    "viewCount": 42000,
+                                    "createdAt": "2026-12-25T09:00:00Z",
+                                    "game": { "displayName": "Grand Theft Auto V" }
+                                }
+                            },
+                            { "node": null }
+                        ]
+                    }
+                }
+            }
+        }"#;
+        let videos = parse_channel_videos_payload(videos_json).expect("valid videos");
+        assert_eq!(videos.len(), 1);
+        assert_eq!(videos[0].url, "https://www.twitch.tv/videos/2968320989");
+        assert_eq!(videos[0].length_seconds, 13_666);
+
+        let clips_json = r#"{
+            "data": {
+                "user": {
+                    "clips": {
+                        "edges": [
+                            {
+                                "node": {
+                                    "slug": "CoolClipSlug",
+                                    "title": "Huge Play",
+                                    "thumbnailURL": "https://static-cdn.jtvnw.net/c.jpg",
+                                    "durationSeconds": 28,
+                                    "viewCount": 9100,
+                                    "createdAt": "2026-12-20T12:00:00Z",
+                                    "url": "",
+                                    "game": null,
+                                    "curator": { "displayName": null, "login": "clipper1" }
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        }"#;
+        let clips = parse_channel_clips_payload(clips_json).expect("valid clips");
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].url, "https://clips.twitch.tv/CoolClipSlug");
+        assert_eq!(clips[0].curator_name.as_deref(), Some("clipper1"));
+
+        let sched_json = r#"{
+            "data": {
+                "user": {
+                    "channel": {
+                        "schedule": {
+                            "segments": [
+                                {
+                                    "id": "seg-1",
+                                    "title": "Campaign 4",
+                                    "startAt": "2026-12-26T18:00:00Z",
+                                    "endAt": "2026-12-26T22:00:00Z",
+                                    "isCancelled": false,
+                                    "categories": [{ "name": "Dungeons & Dragons" }]
+                                },
+                                {
+                                    "id": "seg-2",
+                                    "title": null,
+                                    "startAt": "2026-12-27T18:00:00Z",
+                                    "endAt": null,
+                                    "isCancelled": true,
+                                    "categories": null
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }"#;
+        let segs = parse_channel_schedule_payload(sched_json, 10).expect("valid schedule");
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].category_name.as_deref(), Some("Dungeons & Dragons"));
+        assert!(segs[1].is_cancelled);
+
+        let empty_sched = r#"{"data":{"user":{"channel":{"schedule":null}}}}"#;
+        assert!(parse_channel_schedule_payload(empty_sched, 10)
+            .expect("empty schedule ok")
+            .is_empty());
     }
 }

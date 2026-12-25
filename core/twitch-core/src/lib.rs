@@ -17,8 +17,9 @@ use crate::emotes::{fetch_global_emotes, EmoteCatalog};
 use crate::error::CoreError;
 use crate::irc::{ChatAuth, ChatSessionHandle};
 use crate::models::{
-    AuthSession, AuthUser, CategoryInfo, ChannelSearchItem, DeviceCodeChallenge, LiveChannel,
-    PkceAuthRequest, ResolvedStream,
+    AuthSession, AuthUser, CategoryInfo, ChannelClip, ChannelProfile, ChannelScheduleSegment,
+    ChannelSearchItem, ChannelVideo, DeviceCodeChallenge, LiveChannel, PkceAuthRequest,
+    ResolvedStream,
 };
 use crate::resolver::{FallbackStreamResolver, StreamResolver};
 use crate::ring_buffer::DEFAULT_CHAT_CAPACITY;
@@ -192,6 +193,34 @@ impl TwitchCore {
     ) -> Result<Vec<LiveChannel>, CoreError> {
         self.ensure_global_emotes_prefetched();
         helix::get_public_live_streams_by_logins(&self.http, logins).await
+    }
+
+    pub async fn fetch_channel_profile(&self, login: &str) -> Result<ChannelProfile, CoreError> {
+        helix::get_channel_profile(&self.http, login).await
+    }
+
+    pub async fn fetch_channel_videos(
+        &self,
+        login: &str,
+        limit: u32,
+    ) -> Result<Vec<ChannelVideo>, CoreError> {
+        helix::get_channel_videos(&self.http, login, limit).await
+    }
+
+    pub async fn fetch_channel_clips(
+        &self,
+        login: &str,
+        limit: u32,
+    ) -> Result<Vec<ChannelClip>, CoreError> {
+        helix::get_channel_clips(&self.http, login, limit).await
+    }
+
+    pub async fn fetch_channel_schedule(
+        &self,
+        login: &str,
+        limit: u32,
+    ) -> Result<Vec<ChannelScheduleSegment>, CoreError> {
+        helix::get_channel_schedule(&self.http, login, limit).await
     }
 
     pub async fn search_channels(

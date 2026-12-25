@@ -121,6 +121,7 @@ fun BrowseScreen(
     onRefreshLiveChannels: () -> Unit,
     onToggleFollow: (login: String, displayName: String, avatarUrl: String, isPartner: Boolean) -> Unit,
     onOpenChannel: (login: String, displayName: String, broadcasterId: String, title: String, viewerCount: Long, avatarUrl: String, isPartner: Boolean) -> Unit,
+    onOpenChannelProfile: (login: String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
@@ -273,6 +274,7 @@ fun BrowseScreen(
                         state = state,
                         bottomContentPadding = bottomContentPadding,
                         onOpenChannel = onOpenChannel,
+                        onOpenChannelProfile = onOpenChannelProfile,
                     )
                 }
             }
@@ -383,6 +385,7 @@ fun BrowseScreen(
                                                     channel.isPartner,
                                                 )
                                             },
+                                            onOpenChannelProfile = { onOpenChannelProfile(channel.login) },
                                         )
                                         if (index < state.categoryStreams.lastIndex) {
                                             TwitchStreamCardSeparator()
@@ -545,6 +548,7 @@ fun BrowseScreen(
                                                                     channel.isPartner,
                                                                 )
                                                             },
+                                                            onOpenChannelProfile = { onOpenChannelProfile(channel.login) },
                                                         )
                                                         if (index < state.browseLiveChannels.lastIndex) {
                                                             TwitchStreamCardSeparator()
@@ -828,6 +832,7 @@ private fun BrowseSearchResultsBody(
     state: HomeUiState,
     bottomContentPadding: Dp = 96.dp,
     onOpenChannel: (String, String, String, String, Long, String, Boolean) -> Unit,
+    onOpenChannelProfile: (String) -> Unit = {},
 ) {
     when {
         state.isSearching -> {
@@ -885,15 +890,19 @@ private fun BrowseSearchResultsBody(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                onOpenChannel(
-                                    item.login,
-                                    item.displayName,
-                                    item.broadcasterId,
-                                    item.title,
-                                    item.viewerCount,
-                                    resolvedAvatar,
-                                    item.isPartner,
-                                )
+                                if (item.isLive) {
+                                    onOpenChannel(
+                                        item.login,
+                                        item.displayName,
+                                        item.broadcasterId,
+                                        item.title,
+                                        item.viewerCount,
+                                        resolvedAvatar,
+                                        item.isPartner,
+                                    )
+                                } else {
+                                    onOpenChannelProfile(item.login)
+                                }
                             }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -903,6 +912,7 @@ private fun BrowseSearchResultsBody(
                             displayName = item.displayName,
                             avatarUrl = resolvedAvatar,
                             size = 40.dp,
+                            modifier = Modifier.clickable { onOpenChannelProfile(item.login) },
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
