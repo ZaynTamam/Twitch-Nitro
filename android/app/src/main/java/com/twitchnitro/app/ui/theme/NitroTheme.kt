@@ -1,6 +1,5 @@
 package com.twitchnitro.app.ui.theme
 
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -80,14 +79,6 @@ object NitroSpacing {
     val md = 12.dp
     val lg = 16.dp
     val xl = 24.dp
-}
-
-object NitroMotion {
-    val EaseOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
-    const val PressMs = 120
-    const val HudEnterMs = 200
-    const val HudExitMs = 150
-    const val SheetMs = 240
 }
 
 private fun buildNitroColorScheme(amoledBlack: Boolean) = darkColorScheme(

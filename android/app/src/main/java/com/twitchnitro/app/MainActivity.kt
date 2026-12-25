@@ -19,36 +19,51 @@ import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.AnchoredDraggableState
+import androidx.compose.foundation.gestures.animateTo
+import androidx.compose.foundation.gestures.snapTo
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import androidx.navigation3.runtime.entryProvider
-import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
-import androidx.navigation3.ui.NavDisplay
 import com.twitchnitro.app.data.AppSettings
 import com.twitchnitro.app.data.LivePreviewMode
 import com.twitchnitro.app.data.NitroRepository
@@ -69,12 +84,16 @@ import com.twitchnitro.app.ui.screens.FeedTab
 import com.twitchnitro.app.ui.screens.HomeScreen
 import com.twitchnitro.app.ui.screens.HomeViewModel
 import com.twitchnitro.app.ui.screens.LoginSheet
-import com.twitchnitro.app.ui.screens.MiniPlayerBar
-import com.twitchnitro.app.ui.screens.PlayerScreen
+import com.twitchnitro.app.ui.screens.MiniPlayerOverlayHeight
+import com.twitchnitro.app.ui.screens.PersistentPlayerOverlay
+import com.twitchnitro.app.ui.screens.PlayerSheetAnchor
 import com.twitchnitro.app.ui.screens.PlayerViewModel
 import com.twitchnitro.app.ui.screens.ProfileScreen
 import com.twitchnitro.app.ui.theme.NitroColors
+import com.twitchnitro.app.ui.theme.NitroMotion
 import com.twitchnitro.app.ui.theme.NitroTheme
+import com.twitchnitro.app.ui.theme.bottomBarTranslationFraction
+import kotlinx.coroutines.launch
 
 sealed interface NitroRoute {
     data object Home : NitroRoute
@@ -291,6 +310,19 @@ internal fun pushPlayerRoute(backStack: MutableList<NitroRoute>, route: NitroRou
 }
 
 @Composable
+private fun rememberChannelViewModelStoreOwner(channelKey: String): ViewModelStoreOwner {
+    val store = remember(channelKey) { ViewModelStore() }
+    DisposableEffect(channelKey) {
+        onDispose { store.clear() }
+    }
+    return remember(store) {
+        object : ViewModelStoreOwner {
+            override val viewModelStore: ViewModelStore = store
+        }
+    }
+}
+
+@Composable
 private fun TwitchNitroRoot(
     repo: NitroRepository,
     appSettings: AppSettings,
@@ -306,8 +338,19 @@ private fun TwitchNitroRoot(
     onResetOrientation: () -> Unit,
     onRequestPip: () -> Unit,
 ) {
-    val backStack = remember { mutableStateListOf<NitroRoute>(NitroRoute.Home) }
-    var lastPlayedRoute by remember { mutableStateOf<NitroRoute.Player?>(null) }
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val reduceMotion = NitroMotion.rememberReduceMotionEnabled()
+    val scope = rememberCoroutineScope()
+
+    var activePlayerSession by remember { mutableStateOf<NitroRoute.Player?>(null) }
+    val playerDragState = remember {
+        AnchoredDraggableState(initialValue = PlayerSheetAnchor.Expanded)
+    }
+    val predictiveBackProgress = remember { Animatable(0f) }
+    var bottomBarHeightPx by remember { mutableFloatStateOf(0f) }
+    var maxCollapseOffsetPx by remember { mutableFloatStateOf(1f) }
+
     var selectedNavTab by rememberSaveable {
         mutableStateOf(
             if (repo.isAppSettingsLoaded && repo.appSettings.value.startTab == StartTab.BROWSE) {
@@ -324,9 +367,25 @@ private fun TwitchNitroRoot(
     val playbackState by playerEngine.state.collectAsStateWithLifecycle()
     val previewState by feedPreviewController.state.collectAsStateWithLifecycle()
 
+    // Re-attach cleanly when returning to the app while background audio is still active (BUG-07).
+    LaunchedEffect(playbackState.activeChannelLogin) {
+        val activeLogin = playbackState.activeChannelLogin
+        if (activePlayerSession == null && activeLogin.isNotBlank()) {
+            activePlayerSession = NitroRoute.Player(
+                login = activeLogin,
+                displayName = playbackState.activeDisplayName.ifBlank { activeLogin },
+                broadcasterId = playbackState.activeBroadcasterId,
+                title = playbackState.activeTitle,
+                viewerCount = playbackState.activeViewerCount,
+                startedAt = playbackState.activeStartedAt,
+            )
+            playerDragState.snapTo(PlayerSheetAnchor.Collapsed)
+        }
+    }
+
     val isInitialFeedReady = when (selectedNavTab) {
         MainNavTab.Home -> !homeState.isLoading || homeState.channels.isNotEmpty() || homeState.errorMessage != null
-        MainNavTab.Browse -> !homeState.isLoadingCategories || homeState.categories.isNotEmpty() || homeState.categoriesError != null
+        MainNavTab.Browse -> !homeState.isLoadingCategories || homeState.categories.isNotEmpty() || homeState.categoriesError != null || homeState.browseLiveError != null
         MainNavTab.Profile -> true
     }
     ReportDrawnWhen { isInitialFeedReady }
@@ -356,10 +415,19 @@ private fun TwitchNitroRoot(
         }
     }
 
-    val isOnHomeRoute = backStack.lastOrNull() is NitroRoute.Home
-    val isMiniPlayerActive = playbackState.activeChannelLogin.isNotBlank()
+    val isPlayerExpandedOrDragging by remember(playerDragState, activePlayerSession, isLandscape, isInPipMode) {
+        derivedStateOf {
+            activePlayerSession != null && (
+                isLandscape ||
+                    isInPipMode ||
+                    playerDragState.currentValue == PlayerSheetAnchor.Expanded ||
+                    playerDragState.targetValue == PlayerSheetAnchor.Expanded
+                )
+        }
+    }
+    val isPlayerOverlayActive = activePlayerSession != null || playbackState.activeChannelLogin.isNotBlank()
     val isFeedVisible = isAppForeground &&
-        isOnHomeRoute &&
+        !isPlayerExpandedOrDragging &&
         !homeState.loginFlow.isOpen &&
         (
             selectedNavTab == MainNavTab.Home ||
@@ -375,7 +443,7 @@ private fun TwitchNitroRoot(
     val isOnWifi = remember(
         appSettings.livePreviewMode,
         isFeedVisible,
-        isMiniPlayerActive,
+        isPlayerOverlayActive,
         selectedNavTab,
         homeState.activeTab,
         homeState.activeBrowseTab,
@@ -386,12 +454,12 @@ private fun TwitchNitroRoot(
     val autoplayPreviewEnabled = shouldAllowAutoplayPreview(
         mode = appSettings.livePreviewMode,
         isOnWifi = isOnWifi,
-        isMiniPlayerActive = isMiniPlayerActive,
+        isMiniPlayerActive = isPlayerOverlayActive,
         isFeedVisible = isFeedVisible,
     )
     val longPressPreviewEnabled = shouldAllowLongPressPreview(
         mode = appSettings.livePreviewMode,
-        isMiniPlayerActive = isMiniPlayerActive,
+        isMiniPlayerActive = isPlayerOverlayActive,
         isFeedVisible = isFeedVisible,
     )
 
@@ -406,10 +474,10 @@ private fun TwitchNitroRoot(
 
     LaunchedEffect(
         isFeedVisible,
-        isMiniPlayerActive,
+        isPlayerOverlayActive,
         appSettings.livePreviewMode,
     ) {
-        if (!isFeedVisible || isMiniPlayerActive || appSettings.livePreviewMode == LivePreviewMode.OFF) {
+        if (!isFeedVisible || isPlayerOverlayActive || appSettings.livePreviewMode == LivePreviewMode.OFF) {
             feedPreviewController.stop()
         }
     }
@@ -440,260 +508,333 @@ private fun TwitchNitroRoot(
         onConsumeAuthCallback()
     }
 
-    NavDisplay(
-        backStack = backStack,
-        entryDecorators = listOf(
-            rememberSaveableStateHolderNavEntryDecorator(),
-            rememberViewModelStoreNavEntryDecorator(),
-        ),
-        onBack = {
-            if (backStack.size > 1) {
-                backStack.removeAt(backStack.lastIndex)
-            }
-        },
-        entryProvider = entryProvider {
-            entry<NitroRoute.Home> {
-                DisposableEffect(Unit) {
-                    onWatchingChanged(false)
-                    onDispose {}
-                }
-                BackHandler(enabled = selectedNavTab != MainNavTab.Home) {
-                    selectedNavTab = MainNavTab.Home
-                }
-                val latestHomeState by rememberUpdatedState(homeState)
-                val openChannel: (String, String, String, String, Long, String, Boolean) -> Unit =
-                    remember(backStack, feedPreviewController) {
-                        { login, displayName, broadcasterId, title, viewerCount, avatarUrl, isPartner ->
-                            feedPreviewController.stop()
-                            val stateSnapshot = latestHomeState
-                            val startedAt = (
-                                stateSnapshot.channels +
-                                    stateSnapshot.browseLiveChannels +
-                                    stateSnapshot.categoryStreams
-                                )
-                                .firstOrNull { it.login.equals(login, ignoreCase = true) && it.startedAt.isNotBlank() }
-                                ?.startedAt
-                                .orEmpty()
-                            val route = NitroRoute.Player(
-                                login = login,
-                                displayName = displayName,
-                                broadcasterId = broadcasterId,
-                                title = title,
-                                viewerCount = viewerCount,
-                                avatarUrl = avatarUrl,
-                                isPartner = isPartner,
-                                startedAt = startedAt,
-                            )
-                            if (pushPlayerRoute(backStack, route)) {
-                                lastPlayedRoute = route
-                            }
-                        }
-                    }
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(NitroColors.Background),
-                ) {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        when (selectedNavTab) {
-                            MainNavTab.Home -> HomeScreen(
-                                state = homeState,
-                                previewController = feedPreviewController,
-                                previewState = previewState,
-                                autoplayPreviewEnabled = autoplayPreviewEnabled,
-                                longPressPreviewEnabled = longPressPreviewEnabled,
-                                onSelectTab = homeVm::selectTab,
-                                onSelectHomeCategory = homeVm::selectHomeCategory,
-                                onRefresh = { homeVm.refreshFeed(isPullToRefresh = true) },
-                                onOpenLogin = { selectedNavTab = MainNavTab.Profile },
-                                onToggleFollow = homeVm::toggleLocalFollow,
-                                onOpenChannel = openChannel,
-                            )
+    BackHandler(enabled = !isPlayerExpandedOrDragging && selectedNavTab != MainNavTab.Home) {
+        selectedNavTab = MainNavTab.Home
+    }
 
-                            MainNavTab.Browse -> BrowseScreen(
-                                state = homeState,
-                                previewController = feedPreviewController,
-                                previewState = previewState,
-                                autoplayPreviewEnabled = autoplayPreviewEnabled,
-                                longPressPreviewEnabled = longPressPreviewEnabled,
-                                onSelectBrowseTab = homeVm::selectBrowseTab,
-                                onSelectBrowseLanguage = homeVm::selectBrowseLanguage,
-                                onRefreshCategories = { homeVm.refreshCategories(isPullToRefresh = true) },
-                                onOpenCategory = homeVm::openBrowseCategory,
-                                onRefreshCategoryStreams = {
-                                    homeVm.refreshSelectedBrowseCategory(isPullToRefresh = true)
-                                },
-                                onClearCategory = homeVm::clearBrowseCategory,
-                                onSearchQueryChange = homeVm::onSearchQueryChanged,
-                                onRefreshLiveChannels = {
-                                    homeVm.refreshBrowseLiveChannels(isPullToRefresh = true)
-                                },
-                                onToggleFollow = homeVm::toggleLocalFollow,
-                                onOpenChannel = openChannel,
-                            )
-
-                            MainNavTab.Profile -> ProfileScreen(
-                                state = homeState,
-                                appSettings = appSettings,
-                                onSetAmoledBlack = homeVm::setAmoledBlack,
-                                onSetStartTab = homeVm::setStartTab,
-                                onSetDefaultWifiQuality = homeVm::setDefaultWifiQuality,
-                                onSetDefaultCellularQuality = homeVm::setDefaultCellularQuality,
-                                onSetLivePreviewMode = homeVm::setLivePreviewMode,
-                                onClientIdChange = homeVm::updateClientIdInput,
-                                onStartPkceSignIn = homeVm::startPkceSignIn,
-                                onAuthorizeUrlLaunched = homeVm::onAuthorizeUrlLaunched,
-                                onSignOut = homeVm::signOut,
-                            )
-                        }
-                    }
-
-                    if (playbackState.activeChannelLogin.isNotBlank()) {
-                        MiniPlayerBar(
-                            playbackState = playbackState,
-                            playerEngine = playerEngine,
-                            onExpand = {
-                                feedPreviewController.stop()
-                                val route = lastPlayedRoute?.takeIf {
-                                    it.login.equals(playbackState.activeChannelLogin, ignoreCase = true)
-                                } ?: playbackState.activeChannelLogin.takeIf { it.isNotBlank() }?.let { login ->
-                                    NitroRoute.Player(
-                                        login = login,
-                                        displayName = playbackState.activeDisplayName.ifBlank { login },
-                                        broadcasterId = playbackState.activeBroadcasterId,
-                                        title = playbackState.activeTitle,
-                                        viewerCount = playbackState.activeViewerCount,
-                                        startedAt = playbackState.activeStartedAt,
-                                    )
-                                }
-                                if (route != null) {
-                                    lastPlayedRoute = route
-                                    pushPlayerRoute(backStack, route)
-                                }
-                            },
-                            onTogglePlayPause = playerEngine::togglePlayPause,
-                            onClose = {
-                                onReleaseBackgroundSession()
-                                playerEngine.stop()
-                                lastPlayedRoute = null
-                            },
-                        )
-                    }
-
-                    NitroBottomNavBar(
-                        selectedTab = selectedNavTab,
-                        onSelectTab = { tab ->
-                            selectedNavTab = tab
-                            if (tab == MainNavTab.Home) {
-                                homeVm.ensureHomeFeedLoaded()
-                            } else if (tab == MainNavTab.Browse) {
-                                homeVm.ensureCategoriesLoaded()
-                                if (homeState.activeBrowseTab == BrowseTab.LiveChannels &&
-                                    homeState.searchQuery.isEmpty()
-                                ) {
-                                    homeVm.ensureBrowseLiveLoaded()
-                                }
-                            }
-                        },
+    val latestHomeState by rememberUpdatedState(homeState)
+    val openChannel: (String, String, String, String, Long, String, Boolean) -> Unit =
+        remember(feedPreviewController, reduceMotion) {
+            { login, displayName, broadcasterId, title, viewerCount, avatarUrl, isPartner ->
+                feedPreviewController.stop()
+                val stateSnapshot = latestHomeState
+                val startedAt = (
+                    stateSnapshot.channels +
+                        stateSnapshot.browseLiveChannels +
+                        stateSnapshot.categoryStreams
                     )
-                }
-            }
-
-            entry<NitroRoute.Player> { channel ->
-                val playerVm: PlayerViewModel = viewModel(
-                    key = "player-${channel.login}",
-                    factory = remember(repo, playerEngine, channel) {
-                        PlayerViewModel.Factory(
-                            repo = repo,
-                            playerEngine = playerEngine,
-                            channelLogin = channel.login,
-                            displayName = channel.displayName,
-                            broadcasterId = channel.broadcasterId,
-                            title = channel.title,
-                            viewerCount = channel.viewerCount,
-                            startedAt = channel.startedAt,
-                        )
-                    },
+                    .firstOrNull { it.login.equals(login, ignoreCase = true) && it.startedAt.isNotBlank() }
+                    ?.startedAt
+                    .orEmpty()
+                val route = NitroRoute.Player(
+                    login = login,
+                    displayName = displayName,
+                    broadcasterId = broadcasterId,
+                    title = title,
+                    viewerCount = viewerCount,
+                    avatarUrl = avatarUrl,
+                    isPartner = isPartner,
+                    startedAt = startedAt,
                 )
-                val playerState by playerVm.uiState.collectAsStateWithLifecycle()
-                val lifecycleOwner = LocalLifecycleOwner.current
-                var isLifecycleStarted by remember { mutableStateOf(true) }
-
-                DisposableEffect(lifecycleOwner) {
-                    val observer = LifecycleEventObserver { _, event ->
-                        when (event) {
-                            Lifecycle.Event.ON_START -> isLifecycleStarted = true
-                            Lifecycle.Event.ON_STOP -> isLifecycleStarted = false
-                            else -> Unit
-                        }
-                    }
-                    lifecycleOwner.lifecycle.addObserver(observer)
-                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-                }
-
-                LaunchedEffect(isLifecycleStarted, isInPipMode) {
-                    playerVm.setChatActive(isLifecycleStarted && !isInPipMode)
-                }
-
-                val shouldAutoPip = playerState.playback.isPlaying && !playerState.playback.isAudioOnly
-                DisposableEffect(channel.login, shouldAutoPip) {
-                    onWatchingChanged(shouldAutoPip)
-                    onDispose {}
-                }
-
-                DisposableEffect(channel.login) {
-                    onDispose {
-                        playerVm.setChatActive(false)
-                        onResetOrientation()
-                        onWatchingChanged(false)
-                    }
-                }
-
-                val isFollowedLocally = channel.login.lowercase() in homeState.localFavoriteLogins
-                PlayerScreen(
-                    state = playerState,
-                    avatarUrl = channel.avatarUrl,
-                    isPartner = channel.isPartner,
-                    isFollowing = isFollowedLocally,
-                    onToggleFollow = if (homeState.credentials == null) {
-                        {
-                            homeVm.toggleLocalFollow(
-                                login = channel.login,
-                                displayName = channel.displayName,
-                                avatarUrl = channel.avatarUrl,
-                                isPartner = channel.isPartner,
+                val sameChannel = activePlayerSession?.login.equals(login, ignoreCase = true)
+                activePlayerSession = route
+                scope.launch {
+                    predictiveBackProgress.snapTo(0f)
+                    if (sameChannel) {
+                        if (reduceMotion) {
+                            playerDragState.snapTo(PlayerSheetAnchor.Expanded)
+                        } else {
+                            playerDragState.animateTo(
+                                PlayerSheetAnchor.Expanded,
+                                NitroMotion.defaultSpatialSpec(false),
                             )
                         }
                     } else {
-                        null
-                    },
-                    playerEngine = playerEngine,
-                    isInPipMode = isInPipMode,
-                    onBack = {
-                        if (backStack.size > 1) {
-                            backStack.removeAt(backStack.lastIndex)
-                        }
-                    },
-                    onRetryStream = playerVm::resolveAndPlay,
-                    onReloadLiveEdge = playerVm::reloadLiveEdge,
-                    onSelectQuality = playerVm::selectQuality,
-                    onTogglePlayPause = playerVm::togglePlayPause,
-                    onToggleMute = playerVm::toggleMute,
-                    onToggleFullscreen = onToggleOrientation,
-                    onExitFullscreen = onResetOrientation,
-                    onEnterPip = onRequestPip,
-                    onToggleSideChat = playerVm::toggleSideChat,
-                    onComposerTextChange = playerVm::onComposerTextChange,
-                    onSendChat = playerVm::sendChatMessage,
-                    onOpenLogin = homeVm::openLoginSheet,
-                    onSelectChatFontSize = playerVm::setChatFontSize,
-                    onToggleChatTimestamps = playerVm::setChatShowTimestamps,
-                    onToggleChatAnimateEmotes = playerVm::setChatAnimateEmotes,
-                    onSelectSleepTimerMinutes = playerVm::setSleepTimerMinutes,
-                )
+                        playerDragState.snapTo(PlayerSheetAnchor.Expanded)
+                    }
+                }
             }
-        },
-    )
+        }
+
+    val overlayEffectiveProgress: () -> Float = {
+        if (activePlayerSession == null) {
+            0f
+        } else if (isLandscape || isInPipMode) {
+            1f
+        } else {
+            val offset = playerDragState.offset
+            val base = if (offset.isNaN() || maxCollapseOffsetPx <= 0f) {
+                if (playerDragState.currentValue == PlayerSheetAnchor.Expanded) 1f else 0f
+            } else {
+                (1f - (offset / maxCollapseOffsetPx)).coerceIn(0f, 1f)
+            }
+            val pb = predictiveBackProgress.value
+            if (pb > 0f && base > 0f) {
+                (base * (1f - 0.35f * pb)).coerceIn(0f, 1f)
+            } else {
+                base
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NitroColors.Background),
+    ) {
+        // Layer 1: Main App Scaffold (Home / Browse / Profile + standard NitroBottomNavBar)
+        val miniBarReservedPadding = if (activePlayerSession != null && !isPlayerExpandedOrDragging) {
+            MiniPlayerOverlayHeight
+        } else {
+            0.dp
+        }
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(bottom = miniBarReservedPadding),
+            ) {
+                AnimatedContent(
+                    targetState = selectedNavTab,
+                    transitionSpec = {
+                        val enter = fadeIn(NitroMotion.fastEffectsSpec(reduceMotion)) +
+                            scaleIn(
+                                initialScale = if (reduceMotion) 1f else NitroMotion.TabEnterScale,
+                                animationSpec = NitroMotion.fastSpatialSpec(reduceMotion),
+                            )
+                        val exit = fadeOut(NitroMotion.fastEffectsSpec(reduceMotion))
+                        enter togetherWith exit
+                    },
+                    label = "mainTabTransition",
+                ) { tab ->
+                    when (tab) {
+                        MainNavTab.Home -> HomeScreen(
+                            state = homeState,
+                            previewController = feedPreviewController,
+                            previewState = previewState,
+                            autoplayPreviewEnabled = autoplayPreviewEnabled,
+                            longPressPreviewEnabled = longPressPreviewEnabled,
+                            onSelectTab = homeVm::selectTab,
+                            onSelectHomeCategory = homeVm::selectHomeCategory,
+                            onRefresh = { homeVm.refreshFeed(isPullToRefresh = true) },
+                            onOpenLogin = { selectedNavTab = MainNavTab.Profile },
+                            onToggleFollow = homeVm::toggleLocalFollow,
+                            onOpenChannel = openChannel,
+                        )
+
+                        MainNavTab.Browse -> BrowseScreen(
+                            state = homeState,
+                            previewController = feedPreviewController,
+                            previewState = previewState,
+                            autoplayPreviewEnabled = autoplayPreviewEnabled,
+                            longPressPreviewEnabled = longPressPreviewEnabled,
+                            onSelectBrowseTab = homeVm::selectBrowseTab,
+                            onSelectBrowseLanguage = homeVm::selectBrowseLanguage,
+                            onRefreshCategories = { homeVm.refreshCategories(isPullToRefresh = true) },
+                            onOpenCategory = homeVm::openBrowseCategory,
+                            onRefreshCategoryStreams = {
+                                homeVm.refreshSelectedBrowseCategory(isPullToRefresh = true)
+                            },
+                            onClearCategory = homeVm::clearBrowseCategory,
+                            onSearchQueryChange = homeVm::onSearchQueryChanged,
+                            onRefreshLiveChannels = {
+                                homeVm.refreshBrowseLiveChannels(isPullToRefresh = true)
+                            },
+                            onToggleFollow = homeVm::toggleLocalFollow,
+                            onOpenChannel = openChannel,
+                        )
+
+                        MainNavTab.Profile -> ProfileScreen(
+                            state = homeState,
+                            appSettings = appSettings,
+                            onSetAmoledBlack = homeVm::setAmoledBlack,
+                            onSetStartTab = homeVm::setStartTab,
+                            onSetDefaultWifiQuality = homeVm::setDefaultWifiQuality,
+                            onSetDefaultCellularQuality = homeVm::setDefaultCellularQuality,
+                            onSetLivePreviewMode = homeVm::setLivePreviewMode,
+                            onClientIdChange = homeVm::updateClientIdInput,
+                            onStartPkceSignIn = homeVm::startPkceSignIn,
+                            onAuthorizeUrlLaunched = homeVm::onAuthorizeUrlLaunched,
+                            onSignOut = homeVm::signOut,
+                        )
+                    }
+                }
+            }
+
+            NitroBottomNavBar(
+                selectedTab = selectedNavTab,
+                onSelectTab = { tab ->
+                    selectedNavTab = tab
+                    if (tab == MainNavTab.Home) {
+                        homeVm.ensureHomeFeedLoaded()
+                    } else if (tab == MainNavTab.Browse) {
+                        homeVm.ensureCategoriesLoaded()
+                        if (homeState.activeBrowseTab == BrowseTab.LiveChannels &&
+                            homeState.searchQuery.isEmpty()
+                        ) {
+                            homeVm.ensureBrowseLiveLoaded()
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .onSizeChanged { bottomBarHeightPx = it.height.toFloat() }
+                    .graphicsLayer {
+                        val p = overlayEffectiveProgress()
+                        translationY = bottomBarHeightPx * bottomBarTranslationFraction(p)
+                    },
+            )
+        }
+
+        // Layer 2: Persistent Draggable Player Overlay (Single VideoStage across Expanded <-> MiniPlayerBar)
+        val channel = activePlayerSession
+        if (channel != null) {
+            val channelStoreOwner = rememberChannelViewModelStoreOwner(channel.login.lowercase())
+            val playerVm: PlayerViewModel = viewModel(
+                viewModelStoreOwner = channelStoreOwner,
+                key = "player-${channel.login.lowercase()}",
+                factory = remember(repo, playerEngine, channel) {
+                    PlayerViewModel.Factory(
+                        repo = repo,
+                        playerEngine = playerEngine,
+                        channelLogin = channel.login,
+                        displayName = channel.displayName,
+                        broadcasterId = channel.broadcasterId,
+                        title = channel.title,
+                        viewerCount = channel.viewerCount,
+                        startedAt = channel.startedAt,
+                    )
+                },
+            )
+            val playerState by playerVm.uiState.collectAsStateWithLifecycle()
+
+            // Dismiss overlay cleanly when SleepTimer or external notification stops playback.
+            var sawActiveMediaForSession by remember(channel.login) { mutableStateOf(false) }
+            LaunchedEffect(
+                channel.login,
+                playbackState.hasActiveMedia,
+                playbackState.activeChannelLogin,
+                playbackState.errorMessage,
+            ) {
+                if (playbackState.hasActiveMedia &&
+                    playbackState.activeChannelLogin.equals(channel.login, ignoreCase = true)
+                ) {
+                    sawActiveMediaForSession = true
+                } else if (
+                    sawActiveMediaForSession &&
+                    playbackState.activeChannelLogin.isBlank() &&
+                    !playbackState.hasActiveMedia &&
+                    playbackState.errorMessage == null
+                ) {
+                    activePlayerSession = null
+                }
+            }
+
+            // Connect IRC chat ONLY while app is foregrounded, not in PiP, and overlay is Expanded (BUG-10).
+            LaunchedEffect(isAppForeground, isInPipMode, isPlayerExpandedOrDragging) {
+                playerVm.setChatActive(isAppForeground && !isInPipMode && isPlayerExpandedOrDragging)
+            }
+
+            // Enable Auto-PiP ONLY while Expanded, actively playing, and NOT Audio only (BUG-09).
+            val shouldAutoPip = isPlayerExpandedOrDragging &&
+                playerState.playback.isPlaying &&
+                !playerState.playback.isAudioOnly
+            DisposableEffect(channel.login, shouldAutoPip) {
+                onWatchingChanged(shouldAutoPip)
+                onDispose {}
+            }
+
+            DisposableEffect(channel.login) {
+                onDispose {
+                    playerVm.setChatActive(false)
+                    onResetOrientation()
+                    onWatchingChanged(false)
+                }
+            }
+
+            val isFollowedLocally = channel.login.lowercase() in homeState.localFavoriteLogins
+            PersistentPlayerOverlay(
+                state = playerState,
+                dragState = playerDragState,
+                predictiveBackProgress = predictiveBackProgress,
+                bottomBarHeightPx = bottomBarHeightPx,
+                maxCollapseOffsetPx = maxCollapseOffsetPx,
+                onUpdateMaxCollapseOffset = { maxCollapseOffsetPx = it },
+                avatarUrl = channel.avatarUrl,
+                isPartner = channel.isPartner,
+                isFollowing = isFollowedLocally,
+                onToggleFollow = if (homeState.credentials == null) {
+                    {
+                        homeVm.toggleLocalFollow(
+                            login = channel.login,
+                            displayName = channel.displayName,
+                            avatarUrl = channel.avatarUrl,
+                            isPartner = channel.isPartner,
+                        )
+                    }
+                } else {
+                    null
+                },
+                playerEngine = playerEngine,
+                isInPipMode = isInPipMode,
+                onCollapse = {
+                    scope.launch {
+                        predictiveBackProgress.snapTo(0f)
+                        if (reduceMotion) {
+                            playerDragState.snapTo(PlayerSheetAnchor.Collapsed)
+                        } else {
+                            playerDragState.animateTo(
+                                PlayerSheetAnchor.Collapsed,
+                                NitroMotion.defaultSpatialSpec(false),
+                            )
+                        }
+                    }
+                },
+                onExpand = {
+                    feedPreviewController.stop()
+                    scope.launch {
+                        predictiveBackProgress.snapTo(0f)
+                        if (reduceMotion) {
+                            playerDragState.snapTo(PlayerSheetAnchor.Expanded)
+                        } else {
+                            playerDragState.animateTo(
+                                PlayerSheetAnchor.Expanded,
+                                NitroMotion.defaultSpatialSpec(false),
+                            )
+                        }
+                    }
+                },
+                onCloseStream = {
+                    onReleaseBackgroundSession()
+                    onResetOrientation()
+                    onWatchingChanged(false)
+                    playerEngine.stop()
+                    activePlayerSession = null
+                },
+                onRetryStream = playerVm::resolveAndPlay,
+                onReloadLiveEdge = playerVm::reloadLiveEdge,
+                onSelectQuality = playerVm::selectQuality,
+                onTogglePlayPause = playerVm::togglePlayPause,
+                onToggleMute = playerVm::toggleMute,
+                onToggleFullscreen = onToggleOrientation,
+                onExitFullscreen = onResetOrientation,
+                onEnterPip = onRequestPip,
+                onToggleSideChat = playerVm::toggleSideChat,
+                onComposerTextChange = playerVm::onComposerTextChange,
+                onSendChat = playerVm::sendChatMessage,
+                onOpenLogin = homeVm::openLoginSheet,
+                onSelectChatFontSize = playerVm::setChatFontSize,
+                onToggleChatTimestamps = playerVm::setChatShowTimestamps,
+                onToggleChatAnimateEmotes = playerVm::setChatAnimateEmotes,
+                onSelectSleepTimerMinutes = playerVm::setSleepTimerMinutes,
+            )
+        } else {
+            DisposableEffect(Unit) {
+                onWatchingChanged(false)
+                onDispose {}
+            }
+        }
+    }
 
     if (homeState.loginFlow.isOpen) {
         LoginSheet(

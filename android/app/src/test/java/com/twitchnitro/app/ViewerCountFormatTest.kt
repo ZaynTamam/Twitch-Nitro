@@ -40,6 +40,10 @@ import com.twitchnitro.app.ui.screens.formatQualityLabel
 import com.twitchnitro.app.ui.screens.formatRoomStateSummary
 import com.twitchnitro.app.ui.screens.mergeChatBuffer
 import com.twitchnitro.app.ui.screens.parseStartedAtEpochMs
+import com.twitchnitro.app.ui.theme.bottomBarTranslationFraction
+import com.twitchnitro.app.ui.theme.miniPlayerControlsAlpha
+import com.twitchnitro.app.ui.theme.playerBodyAlpha
+import com.twitchnitro.app.ui.theme.playerCornerRadiusDp
 import java.time.ZoneOffset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -530,6 +534,38 @@ class ViewerCountFormatTest {
         assertEquals("Something went wrong. Please try again.", fallbackMsg)
         assertFalse(fallbackMsg.contains("msg="))
         assertFalse(fallbackMsg.contains("https://"))
+    }
+
+    @Test
+    fun nitroMotionCurvesClampProgressAndInterpolateExpectedEndpoints() {
+        // Corner radius: 0dp at Expanded (1f), 10dp at Collapsed (0f), strictly clamped outside 0..1
+        assertEquals(0f, playerCornerRadiusDp(1f), 0.001f)
+        assertEquals(0f, playerCornerRadiusDp(1.5f), 0.001f)
+        assertEquals(10f, playerCornerRadiusDp(0f), 0.001f)
+        assertEquals(10f, playerCornerRadiusDp(-0.5f), 0.001f)
+        assertEquals(5f, playerCornerRadiusDp(0.5f), 0.001f)
+
+        // Player body alpha: 1f at 1f, 0f at <= 0.72f, smooth mid-value between 0.72f..1f
+        assertEquals(1f, playerBodyAlpha(1f), 0.001f)
+        assertEquals(1f, playerBodyAlpha(2f), 0.001f)
+        assertEquals(0f, playerBodyAlpha(0.72f), 0.001f)
+        assertEquals(0f, playerBodyAlpha(0f), 0.001f)
+        assertEquals(0f, playerBodyAlpha(-1f), 0.001f)
+        assertEquals(0.5f, playerBodyAlpha(0.86f), 0.001f)
+
+        // MiniPlayer controls alpha: 0f at >= 0.35f, 1f at 0f, smooth mid-value between 0f..0.35f
+        assertEquals(0f, miniPlayerControlsAlpha(1f), 0.001f)
+        assertEquals(0f, miniPlayerControlsAlpha(0.35f), 0.001f)
+        assertEquals(1f, miniPlayerControlsAlpha(0f), 0.001f)
+        assertEquals(1f, miniPlayerControlsAlpha(-0.4f), 0.001f)
+        assertEquals(0.5f, miniPlayerControlsAlpha(0.175f), 0.001f)
+
+        // Bottom bar translation fraction: 0f at Collapsed (0f), 1f at Expanded (1f), clamped outside 0..1
+        assertEquals(0f, bottomBarTranslationFraction(0f), 0.001f)
+        assertEquals(0f, bottomBarTranslationFraction(-0.5f), 0.001f)
+        assertEquals(1f, bottomBarTranslationFraction(1f), 0.001f)
+        assertEquals(1f, bottomBarTranslationFraction(1.5f), 0.001f)
+        assertTrue(bottomBarTranslationFraction(0.25f) in 0.01f..0.99f)
     }
 
     @Test
