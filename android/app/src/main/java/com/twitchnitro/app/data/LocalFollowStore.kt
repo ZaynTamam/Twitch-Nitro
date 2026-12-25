@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.localFollowDataStore by preferencesDataStore(name = "nitro_local_follows")
@@ -28,6 +29,8 @@ class LocalFollowStore(private val context: Context) {
         context.localFollowDataStore.data.map { prefs ->
             decodeLocalFollows(prefs[KEY_FAVORITES].orEmpty())
         }
+
+    suspend fun loadInitial(): List<SavedFavoriteChannel> = favoritesFlow.first()
 
     suspend fun saveFavorites(list: List<SavedFavoriteChannel>) {
         val normalized = normalizeLocalFollows(list)

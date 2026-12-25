@@ -1,20 +1,44 @@
 package com.twitchnitro.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,9 +50,11 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -142,6 +168,198 @@ fun ScrollEdgeFadeOverlay(
             .height(height)
             .background(brush),
     )
+}
+
+/**
+ * Lightweight monochrome shimmer brush tuned for Dark (`#18181B <-> #242429`) and
+ * AMOLED (`#0F0F12 <-> #1B1B20`). Automatically becomes a static solid block when
+ * Android Reduce Motion is enabled.
+ */
+@Composable
+fun rememberNitroShimmerBrush(): Brush {
+    val reduceMotion = NitroMotion.rememberReduceMotionEnabled()
+    val isAmoled = NitroColors.isAmoled
+    val baseColor = if (isAmoled) Color(0xFF0F0F12) else Color(0xFF18181B)
+    val highlightColor = if (isAmoled) Color(0xFF1B1B20) else Color(0xFF242429)
+
+    if (reduceMotion) {
+        return remember(baseColor) { SolidColor(baseColor) }
+    }
+
+    val transition = rememberInfiniteTransition(label = "nitroShimmer")
+    val progress by transition.animateFloat(
+        initialValue = -0.5f,
+        targetValue = 1.5f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1150, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "nitroShimmerSweep",
+    )
+    return Brush.linearGradient(
+        colors = listOf(baseColor, highlightColor, baseColor),
+        start = Offset(progress * 900f - 300f, 0f),
+        end = Offset(progress * 900f + 300f, 220f),
+    )
+}
+
+@Composable
+fun StreamFeedSkeletonList(
+    bottomContentPadding: Dp = 96.dp,
+    modifier: Modifier = Modifier,
+) {
+    val shimmer = rememberNitroShimmerBrush()
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        userScrollEnabled = false,
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
+    ) {
+        items(3) { index ->
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1.52f)
+                        .background(shimmer),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(shimmer),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(136.dp)
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(shimmer),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.78f)
+                            .height(13.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(shimmer),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(96.dp)
+                            .height(22.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(shimmer),
+                    )
+                }
+            }
+            if (index < 2) {
+                Spacer(modifier = Modifier.height(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun CategoryGridSkeleton(
+    bottomContentPadding: Dp = 96.dp,
+    modifier: Modifier = Modifier,
+) {
+    val shimmer = rememberNitroShimmerBrush()
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(3),
+        userScrollEnabled = false,
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 14.dp,
+            bottom = bottomContentPadding,
+        ),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        items(9) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(3f / 4f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(shimmer),
+                )
+                Spacer(modifier = Modifier.height(7.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.82f)
+                        .height(13.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(shimmer),
+                )
+                Spacer(modifier = Modifier.height(5.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.55f)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(shimmer),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun OfflineStatusBanner(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val reduceMotion = NitroMotion.rememberReduceMotionEnabled()
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(NitroMotion.fastEffectsSpec(reduceMotion)) +
+            expandVertically(NitroMotion.fastSpatialSpec(reduceMotion)),
+        exit = fadeOut(NitroMotion.fastEffectsSpec(reduceMotion)) +
+            shrinkVertically(NitroMotion.fastSpatialSpec(reduceMotion)),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(NitroColors.SurfaceElevated)
+                    .padding(horizontal = 16.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.WifiOff,
+                    contentDescription = null,
+                    tint = NitroColors.TextSecondary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = "No internet connection",
+                    color = NitroColors.TextPrimary,
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+        }
+    }
 }
 
 /** Subtle 0.97 spatial-spring press scale on GPU graphicsLayer (instant snap if Reduce Motion). */

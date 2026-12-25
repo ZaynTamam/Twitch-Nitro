@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.chatSettingsDataStore by preferencesDataStore(name = "nitro_chat_settings")
@@ -63,6 +64,20 @@ class ChatSettingsStore(private val context: Context) {
         context.chatSettingsDataStore.edit { prefs ->
             prefs[KEY_ANIMATE_EMOTES] = animate
         }
+    }
+
+    suspend fun loadInitial(): ChatSettings = settingsFlow.first()
+
+    suspend fun replaceAll(settings: ChatSettings) {
+        context.chatSettingsDataStore.edit { prefs ->
+            prefs[KEY_FONT_SIZE] = settings.fontSizePreset.name
+            prefs[KEY_SHOW_TIMESTAMPS] = settings.showTimestamps
+            prefs[KEY_ANIMATE_EMOTES] = settings.animateEmotes
+        }
+    }
+
+    suspend fun resetToDefaults() {
+        replaceAll(ChatSettings())
     }
 
     companion object {

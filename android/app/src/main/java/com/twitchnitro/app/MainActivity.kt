@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -68,8 +69,11 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.twitchnitro.app.data.AppSettings
 import com.twitchnitro.app.data.LivePreviewMode
+import com.twitchnitro.app.data.NetworkMonitor
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.StartTab
+import com.twitchnitro.app.data.parseTwitchChannelLogin
+import com.twitchnitro.app.data.shouldTriggerAutoReconnect
 import com.twitchnitro.app.data.suspendRunCatching
 import com.twitchnitro.app.perf.StartupProfiler
 import com.twitchnitro.app.player.FeedPreviewController
@@ -83,6 +87,7 @@ import com.twitchnitro.app.ui.components.FloatingPillHeight
 import com.twitchnitro.app.ui.components.MainNavTab
 import com.twitchnitro.app.ui.components.MiniPlayerFloatingGap
 import com.twitchnitro.app.ui.components.NitroBottomNavBar
+import com.twitchnitro.app.ui.components.OfflineStatusBanner
 import com.twitchnitro.app.ui.screens.BrowseScreen
 import com.twitchnitro.app.ui.screens.BrowseTab
 import com.twitchnitro.app.ui.screens.FeedTab
@@ -131,9 +136,11 @@ class MainActivity : ComponentActivity() {
             FeedPreviewController(applicationContext, repo)
         }
     }
+    private val networkMonitor by lazy { NetworkMonitor(applicationContext) }
     private var isInPipState by mutableStateOf(false)
     private var isWatchingStream by mutableStateOf(false)
     private var pendingAuthCallbackUri by mutableStateOf<Uri?>(null)
+    private var pendingDeepLinkLogin by mutableStateOf<String?>(null)
     private var mediaControllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
     private var notificationPermissionPrompted = false
 
@@ -153,7 +160,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        handleAuthIntent(intent)
+        handleIncomingIntent(intent)
         StartupProfiler.mark("MainActivity.onCreate pre-setContent")
 
         setContent {
@@ -167,9 +174,12 @@ class MainActivity : ComponentActivity() {
                     appSettings = appSettings,
                     playerEngine = playerEngine,
                     feedPreviewController = feedPreviewController,
+                    networkMonitor = networkMonitor,
                     isInPipMode = isInPipState,
                     pendingAuthCallbackUri = pendingAuthCallbackUri,
                     onConsumeAuthCallback = { pendingAuthCallbackUri = null },
+                    pendingDeepLinkLogin = pendingDeepLinkLogin,
+                    onConsumeDeepLink = { pendingDeepLinkLogin = null },
                     onEnsureBackgroundSession = ::ensureBackgroundPlaybackSession,
                     onReleaseBackgroundSession = ::releaseBackgroundPlaybackSession,
                     onWatchingChanged = { watching ->
@@ -187,13 +197,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        networkMonitor.start()
+    }
+
+    override fun onStop() {
+        networkMonitor.stop()
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleAuthIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleAuthIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         val data = intent.data ?: return
@@ -201,6 +221,15 @@ class MainActivity : ComponentActivity() {
             pendingAuthCallbackUri = data
             intent.data = null
             setIntent(intent)
+            return
+        }
+        if (intent.action == Intent.ACTION_VIEW) {
+            val login = parseTwitchChannelLogin(data.toString())
+            if (login != null) {
+                pendingDeepLinkLogin = login
+                intent.data = null
+                setIntent(intent)
+            }
         }
     }
 
@@ -335,9 +364,12 @@ private fun TwitchNitroRoot(
     appSettings: AppSettings,
     playerEngine: VideoPlayerEngine,
     feedPreviewController: FeedPreviewController,
+    networkMonitor: NetworkMonitor,
     isInPipMode: Boolean,
     pendingAuthCallbackUri: Uri?,
     onConsumeAuthCallback: () -> Unit,
+    pendingDeepLinkLogin: String?,
+    onConsumeDeepLink: () -> Unit,
     onEnsureBackgroundSession: () -> Unit,
     onReleaseBackgroundSession: () -> Unit,
     onWatchingChanged: (Boolean) -> Unit,
@@ -375,6 +407,15 @@ private fun TwitchNitroRoot(
     val homeState by homeVm.uiState.collectAsStateWithLifecycle()
     val playbackState by playerEngine.state.collectAsStateWithLifecycle()
     val previewState by feedPreviewController.state.collectAsStateWithLifecycle()
+    val isOnline by networkMonitor.isOnline.collectAsStateWithLifecycle()
+    var wasOnline by remember { mutableStateOf(isOnline) }
+
+    LaunchedEffect(isOnline) {
+        if (shouldTriggerAutoReconnect(wasOnline = wasOnline, isNowOnline = isOnline)) {
+            homeVm.onNetworkRestored(selectedNavTab)
+        }
+        wasOnline = isOnline
+    }
 
     // Re-attach cleanly when returning to the app while background audio is still active (BUG-07).
     LaunchedEffect(playbackState.activeChannelLogin) {
@@ -599,6 +640,13 @@ private fun TwitchNitroRoot(
             }
         }
 
+    val latestOpenChannel by rememberUpdatedState(openChannel)
+    LaunchedEffect(pendingDeepLinkLogin) {
+        val login = pendingDeepLinkLogin ?: return@LaunchedEffect
+        onConsumeDeepLink()
+        latestOpenChannel(login, login, "", "", 0L, "", false)
+    }
+
     val overlayEffectiveProgress: () -> Float = {
         if (activePlayerSession == null) {
             0f
@@ -699,6 +747,9 @@ private fun TwitchNitroRoot(
                     onSetDefaultWifiQuality = homeVm::setDefaultWifiQuality,
                     onSetDefaultCellularQuality = homeVm::setDefaultCellularQuality,
                     onSetLivePreviewMode = homeVm::setLivePreviewMode,
+                    onExportBackupJson = homeVm::exportBackupJson,
+                    onImportBackupPayload = homeVm::importBackupPayload,
+                    onResetSettings = homeVm::resetSettingsToDefaults,
                     onClientIdChange = homeVm::updateClientIdInput,
                     onStartPkceSignIn = homeVm::startPkceSignIn,
                     onAuthorizeUrlLaunched = homeVm::onAuthorizeUrlLaunched,
@@ -785,6 +836,17 @@ private fun TwitchNitroRoot(
             // Connect IRC chat ONLY while app is foregrounded, not in PiP, and overlay is Expanded (BUG-10).
             LaunchedEffect(isAppForeground, isInPipMode, isPlayerExpandedOrDragging) {
                 playerVm.setChatActive(isAppForeground && !isInPipMode && isPlayerExpandedOrDragging)
+            }
+
+            // Safely recover errored player/chat on offline -> online transition without touching healthy streams.
+            var playerWasOnline by remember(channel.login) { mutableStateOf(isOnline) }
+            LaunchedEffect(channel.login, isOnline) {
+                if (shouldTriggerAutoReconnect(wasOnline = playerWasOnline, isNowOnline = isOnline)) {
+                    playerVm.onNetworkRestored(
+                        isChatVisible = isAppForeground && !isInPipMode && isPlayerExpandedOrDragging,
+                    )
+                }
+                playerWasOnline = isOnline
             }
 
             // Enable Auto-PiP ONLY while Expanded, actively playing, and NOT Audio only (BUG-09).
@@ -889,6 +951,14 @@ private fun TwitchNitroRoot(
                 onDispose {}
             }
         }
+
+        // Layer 3: Subtle top offline status banner (hidden in landscape fullscreen and PiP)
+        OfflineStatusBanner(
+            visible = !isOnline && !isLandscape && !isInPipMode,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding(),
+        )
     }
 
     if (homeState.loginFlow.isOpen) {
