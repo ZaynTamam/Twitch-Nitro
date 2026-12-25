@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -139,14 +140,20 @@ import com.twitchnitro.app.player.formatSleepTimerBadgeMinutes
 import com.twitchnitro.app.player.formatSleepTimerCountdown
 import com.twitchnitro.app.ui.components.ChannelAvatar
 import com.twitchnitro.app.ui.components.ChatPanel
+import com.twitchnitro.app.ui.components.FloatingPillBottomMargin
+import com.twitchnitro.app.ui.components.FloatingPillHeight
 import com.twitchnitro.app.ui.components.FollowToggleButton
 import com.twitchnitro.app.ui.components.LiveDot
+import com.twitchnitro.app.ui.components.MiniPlayerFloatingGap
+import com.twitchnitro.app.ui.components.MiniPlayerFloatingHorizontalInset
 import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
+import com.twitchnitro.app.ui.components.nitroGlassSurface
 import com.twitchnitro.app.ui.theme.NitroColors
 import com.twitchnitro.app.ui.theme.NitroMotion
 import com.twitchnitro.app.ui.theme.miniPlayerControlsAlpha
+import com.twitchnitro.app.ui.theme.miniPlayerDropOffsetPx
 import com.twitchnitro.app.ui.theme.playerBodyAlpha
 import com.twitchnitro.app.ui.theme.playerCornerRadiusDp
 import kotlin.math.abs
@@ -167,8 +174,9 @@ private enum class ActiveStageGesture { None, Brightness, Volume, Minimize, Pinc
 val MiniPlayerOverlayHeight = 68.dp
 private val MiniPlayerThumbWidth = 96.dp
 private val MiniPlayerThumbHeight = 54.dp
-private val MiniPlayerThumbStartPad = 10.dp
+private val MiniPlayerThumbStartPad = 8.dp
 private val MiniPlayerThumbTopPad = 7.dp
+private val MiniPlayerCardCornerRadius = 18.dp
 
 private data class VideoStageSlotParams(
     val state: PlayerScreenUiState,
@@ -190,8 +198,10 @@ fun PersistentPlayerOverlay(
     dragState: AnchoredDraggableState<PlayerSheetAnchor>,
     predictiveBackProgress: Animatable<Float, *>,
     bottomBarHeightPx: Float,
+    bottomChromeHiddenFractionProvider: () -> Float = { 0f },
     maxCollapseOffsetPx: Float,
     onUpdateMaxCollapseOffset: (Float) -> Unit,
+    onMiniPlayerInteract: () -> Unit = {},
     avatarUrl: String = "",
     isPartner: Boolean = false,
     isFollowing: Boolean = false,
@@ -268,7 +278,9 @@ fun PersistentPlayerOverlay(
                 }
                 dragState.currentValue == PlayerSheetAnchor.Expanded ||
                     dragState.targetValue == PlayerSheetAnchor.Expanded ||
-                    progress > 0.02f
+                    dragState.settledValue == PlayerSheetAnchor.Expanded ||
+                    dragState.isAnimationRunning ||
+                    progress > 0.001f
             }
         }
     }
@@ -633,16 +645,30 @@ fun PersistentPlayerOverlay(
         val statusBarTopPx = with(density) {
             WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx()
         }
+        val navBarBottomPx = with(density) {
+            WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx()
+        }
+        val pillHeightPx = with(density) { FloatingPillHeight.toPx() }
+        val pillBottomMarginPx = with(density) { FloatingPillBottomMargin.toPx() }
+        val miniGapPx = with(density) { MiniPlayerFloatingGap.toPx() }
+        val miniHorizontalInsetPx = with(density) { MiniPlayerFloatingHorizontalInset.toPx() }
         val miniBarHeightPx = with(density) { MiniPlayerOverlayHeight.toPx() }
         val miniThumbWidthPx = with(density) { MiniPlayerThumbWidth.toPx() }
-        val miniThumbStartPx = with(density) { MiniPlayerThumbStartPad.toPx() }
+        val miniThumbStartInsideBarPx = with(density) { MiniPlayerThumbStartPad.toPx() }
+        val miniThumbScreenStartPx = miniHorizontalInsetPx + miniThumbStartInsideBarPx
         val miniThumbTopPadPx = with(density) { MiniPlayerThumbTopPad.toPx() }
+        val effectiveBottomBarPx = if (bottomBarHeightPx > 0f) {
+            bottomBarHeightPx
+        } else {
+            navBarBottomPx + pillBottomMarginPx + pillHeightPx
+        }
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val fullWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
             val fullHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
             val fullVideoHeightPx = fullWidthPx * 9f / 16f
-            val miniBarTopY = (fullHeightPx - bottomBarHeightPx - miniBarHeightPx).coerceAtLeast(statusBarTopPx)
+            val miniBarTopY = (fullHeightPx - effectiveBottomBarPx - miniGapPx - miniBarHeightPx)
+                .coerceAtLeast(statusBarTopPx)
             val computedMaxCollapse = (miniBarTopY - statusBarTopPx).coerceAtLeast(1f)
 
             LaunchedEffect(computedMaxCollapse) {
@@ -653,6 +679,9 @@ fun PersistentPlayerOverlay(
                         PlayerSheetAnchor.Collapsed at computedMaxCollapse
                     },
                 )
+                if (!dragState.isAnimationRunning) {
+                    dragState.snapTo(dragState.settledValue)
+                }
             }
 
             // 1. Full-screen Player backdrop + StreamMetaStrip + ChatPanel (mounted only when Expanded or dragging)
@@ -734,25 +763,40 @@ fun PersistentPlayerOverlay(
                 }
             }
 
-            // 2. Docked MiniPlayerBar chrome: fixed at the bottom dock so anchoredDraggable coordinates stay rock-solid
-            //    throughout an upward expand drag; text row shifts right with the shrinking video edge (zero overlap).
+            // 2. Floating smoked-glass MiniPlayerBar chrome: glides smoothly down when the floating pill auto-hides,
+            //    while anchoredDraggable coordinates stay rock-solid across upward expand drags; text row shifts right
+            //    ahead of the shrinking video edge for zero overlap.
             val minScale = (miniThumbWidthPx / fullWidthPx).coerceIn(0.15f, 1f)
             val collapsedVideoTopY = miniBarTopY + miniThumbTopPadPx
             val collapsedVideoHeightRatio = (with(density) { MiniPlayerThumbHeight.toPx() } / fullVideoHeightPx)
                 .coerceIn(0.15f, 1f)
             val targetMinScale = (minScale + collapsedVideoHeightRatio) / 2f
+            val miniBarShape = RoundedCornerShape(MiniPlayerCardCornerRadius)
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = MiniPlayerFloatingHorizontalInset)
                     .height(MiniPlayerOverlayHeight)
                     .offset {
-                        IntOffset(0, miniBarTopY.roundToInt())
+                        val p = effectiveProgress()
+                        val dropPx = miniPlayerDropOffsetPx(
+                            playerProgress = p,
+                            chromeHiddenFraction = bottomChromeHiddenFractionProvider(),
+                            pillHeightPx = pillHeightPx,
+                            gapPx = miniGapPx,
+                        )
+                        IntOffset(0, (miniBarTopY + dropPx).roundToInt())
                     }
                     .graphicsLayer {
                         val p = effectiveProgress()
                         alpha = miniPlayerControlsAlpha(p)
                     }
+                    .nitroGlassSurface(
+                        shape = miniBarShape,
+                        isAmoled = NitroColors.isAmoled,
+                        reduceMotion = reduceMotion,
+                    )
                     .anchoredDraggable(
                         state = dragState,
                         orientation = Orientation.Vertical,
@@ -761,18 +805,15 @@ fun PersistentPlayerOverlay(
                     )
                     .then(
                         if (isMiniBarDragEnabled) {
-                            Modifier.clickable(onClick = onExpand)
+                            Modifier.clickable {
+                                onMiniPlayerInteract()
+                                onExpand()
+                            }
                         } else {
                             Modifier
                         },
-                    )
-                    .background(NitroColors.Surface),
+                    ),
             ) {
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = NitroColors.Hairline,
-                    modifier = Modifier.align(Alignment.TopCenter),
-                )
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
@@ -783,8 +824,9 @@ fun PersistentPlayerOverlay(
                         .graphicsLayer {
                             val p = effectiveProgress()
                             val currentScale = targetMinScale + (1f - targetMinScale) * p
-                            val currentVideoWidthPx = fullWidthPx * currentScale
-                            translationX = (currentVideoWidthPx - miniThumbWidthPx).coerceAtLeast(0f)
+                            val videoRightX = miniThumbScreenStartPx * (1f - p) + fullWidthPx * currentScale
+                            val thumbDockedRightX = miniThumbScreenStartPx + miniThumbWidthPx
+                            translationX = (videoRightX - thumbDockedRightX).coerceAtLeast(0f)
                         },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -811,7 +853,10 @@ fun PersistentPlayerOverlay(
                             )
                         }
                     }
-                    IconButton(onClick = onTogglePlayPause) {
+                    IconButton(onClick = {
+                        onMiniPlayerInteract()
+                        onTogglePlayPause()
+                    }) {
                         Icon(
                             imageVector = if (state.playback.isPlaying) {
                                 Icons.Rounded.Pause
@@ -822,7 +867,10 @@ fun PersistentPlayerOverlay(
                             tint = NitroColors.TextPrimary,
                         )
                     }
-                    IconButton(onClick = onCloseStream) {
+                    IconButton(onClick = {
+                        onMiniPlayerInteract()
+                        onCloseStream()
+                    }) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Stop stream",
@@ -830,11 +878,6 @@ fun PersistentPlayerOverlay(
                         )
                     }
                 }
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = NitroColors.Hairline,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
             }
 
             // 3. Single persistent VideoStage: GPU scale + translation + rounded corner clip (0 recomposition/frame)
@@ -855,12 +898,18 @@ fun PersistentPlayerOverlay(
                         .aspectRatio(16f / 9f)
                         .graphicsLayer {
                             val p = effectiveProgress()
+                            val dropPx = miniPlayerDropOffsetPx(
+                                playerProgress = p,
+                                chromeHiddenFraction = bottomChromeHiddenFractionProvider(),
+                                pillHeightPx = pillHeightPx,
+                                gapPx = miniGapPx,
+                            )
                             val s = targetMinScale + (1f - targetMinScale) * p
                             transformOrigin = TransformOrigin(0f, 0f)
                             scaleX = s
                             scaleY = s
-                            translationX = miniThumbStartPx * (1f - p)
-                            translationY = collapsedVideoTopY + (statusBarTopPx - collapsedVideoTopY) * p
+                            translationX = miniThumbScreenStartPx * (1f - p)
+                            translationY = collapsedVideoTopY + (statusBarTopPx - collapsedVideoTopY) * p + dropPx
                             val cornerDp = playerCornerRadiusDp(p)
                             if (cornerDp > 0.05f) {
                                 shape = RoundedCornerShape((cornerDp / s).dp)

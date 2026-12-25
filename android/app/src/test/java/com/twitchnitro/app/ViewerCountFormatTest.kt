@@ -40,10 +40,13 @@ import com.twitchnitro.app.ui.screens.formatQualityLabel
 import com.twitchnitro.app.ui.screens.formatRoomStateSummary
 import com.twitchnitro.app.ui.screens.mergeChatBuffer
 import com.twitchnitro.app.ui.screens.parseStartedAtEpochMs
+import com.twitchnitro.app.ui.theme.FloatingBarScrollState
 import com.twitchnitro.app.ui.theme.bottomBarTranslationFraction
 import com.twitchnitro.app.ui.theme.miniPlayerControlsAlpha
+import com.twitchnitro.app.ui.theme.miniPlayerDropOffsetPx
 import com.twitchnitro.app.ui.theme.playerBodyAlpha
 import com.twitchnitro.app.ui.theme.playerCornerRadiusDp
+import com.twitchnitro.app.ui.theme.reduceFloatingBarScroll
 import java.time.ZoneOffset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -566,6 +569,57 @@ class ViewerCountFormatTest {
         assertEquals(1f, bottomBarTranslationFraction(1f), 0.001f)
         assertEquals(1f, bottomBarTranslationFraction(1.5f), 0.001f)
         assertTrue(bottomBarTranslationFraction(0.25f) in 0.01f..0.99f)
+    }
+
+    @Test
+    fun floatingBarScrollReducerAppliesThresholdsDirectionFlipAndTopReset() {
+        var state = FloatingBarScrollState(isVisible = true, accumulatedDeltaPx = 0f)
+
+        // Small downward scroll below threshold keeps pill visible
+        state = reduceFloatingBarScroll(state, scrollDownDeltaPx = 20f, hideThresholdPx = 48f, showThresholdPx = 16f)
+        assertTrue(state.isVisible)
+        assertEquals(20f, state.accumulatedDeltaPx, 0.001f)
+
+        // Direction flip resets accumulation instead of adding to old downward delta
+        state = reduceFloatingBarScroll(state, scrollDownDeltaPx = -5f, hideThresholdPx = 48f, showThresholdPx = 16f)
+        assertTrue(state.isVisible)
+        assertEquals(-5f, state.accumulatedDeltaPx, 0.001f)
+
+        // Accumulate downward past hideThresholdPx -> hides
+        state = reduceFloatingBarScroll(state, scrollDownDeltaPx = 30f, hideThresholdPx = 48f, showThresholdPx = 16f)
+        assertTrue(state.isVisible)
+        state = reduceFloatingBarScroll(state, scrollDownDeltaPx = 20f, hideThresholdPx = 48f, showThresholdPx = 16f)
+        assertFalse(state.isVisible)
+        assertEquals(0f, state.accumulatedDeltaPx, 0.001f)
+
+        // Small upward scroll below showThresholdPx keeps hidden, next upward reveals
+        state = reduceFloatingBarScroll(state, scrollDownDeltaPx = -10f, hideThresholdPx = 48f, showThresholdPx = 16f)
+        assertFalse(state.isVisible)
+        state = reduceFloatingBarScroll(state, scrollDownDeltaPx = -8f, hideThresholdPx = 48f, showThresholdPx = 16f)
+        assertTrue(state.isVisible)
+
+        // Reaching top immediately restores visibility
+        val hidden = FloatingBarScrollState(isVisible = false, accumulatedDeltaPx = 12f)
+        val atTop = reduceFloatingBarScroll(hidden, scrollDownDeltaPx = 0f, hideThresholdPx = 48f, showThresholdPx = 16f, isAtTop = true)
+        assertTrue(atTop.isVisible)
+        assertEquals(0f, atTop.accumulatedDeltaPx, 0.001f)
+    }
+
+    @Test
+    fun miniPlayerDropOffsetScalesWithChromeHideAndClearsWhenExpanded() {
+        // Visible pill -> 0 drop
+        assertEquals(0f, miniPlayerDropOffsetPx(0f, 0f, 180f, 24f), 0.001f)
+
+        // Collapsed + hidden pill -> full pill + gap drop
+        assertEquals(204f, miniPlayerDropOffsetPx(0f, 1f, 180f, 24f), 0.001f)
+
+        // Expanded player -> always 0 drop even if pill was hidden
+        assertEquals(0f, miniPlayerDropOffsetPx(1f, 1f, 180f, 24f), 0.001f)
+
+        // Mid-transition -> linear interpolation, strictly clamped outside 0..1
+        assertEquals(102f, miniPlayerDropOffsetPx(0.5f, 1f, 180f, 24f), 0.001f)
+        assertEquals(204f, miniPlayerDropOffsetPx(-0.5f, 1.5f, 180f, 24f), 0.001f)
+        assertEquals(0f, miniPlayerDropOffsetPx(1.5f, 1f, 180f, 24f), 0.001f)
     }
 
     @Test

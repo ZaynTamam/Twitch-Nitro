@@ -8,6 +8,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,7 +24,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -36,6 +41,108 @@ import coil3.compose.AsyncImage
 import com.twitchnitro.app.ui.theme.NitroColors
 import com.twitchnitro.app.ui.theme.NitroMotion
 import java.util.Locale
+
+/**
+ * Translucent smoked dark-glass surface for floating navigation chrome ONLY
+ * (`NitroBottomNavBar` floating pill and collapsed `MiniPlayerBar`).
+ *
+ * Architectural note: Never applies `Modifier.blur()` to child content and avoids
+ * offscreen `GraphicsLayer` backdrop capture over `TextureView` video feeds so 120Hz
+ * frame times stay strictly under 8.3ms without video-layer clipping or bleed.
+ * Uses a high-contrast smoked scrim, subtle top inner sheen, and a 0.65dp vertical
+ * specular rim tuned separately for Dark (`#0E0E10`) and AMOLED (`#000000`).
+ */
+fun Modifier.nitroGlassSurface(
+    shape: Shape,
+    isAmoled: Boolean = NitroColors.isAmoled,
+    reduceMotion: Boolean = false,
+): Modifier {
+    val fillColor = when {
+        isAmoled && reduceMotion -> Color(0xFA0F0F12)
+        isAmoled -> Color(0xF00F0F12) // ~94% alpha smoked glass over #000000
+        reduceMotion -> Color(0xF71A1A20)
+        else -> Color(0xE61A1A20) // ~90% alpha smoked glass over #0E0E10
+    }
+    val borderTopAlpha = if (isAmoled) 0.18f else 0.16f
+    val borderBottomAlpha = if (isAmoled) 0.05f else 0.04f
+    val elevation = if (isAmoled) 6.dp else 10.dp
+
+    return this
+        .shadow(
+            elevation = elevation,
+            shape = shape,
+            ambientColor = Color.Black.copy(alpha = 0.55f),
+            spotColor = Color.Black.copy(alpha = 0.65f),
+            clip = false,
+        )
+        .clip(shape)
+        .background(fillColor)
+        .drawWithCache {
+            val sheenBrush = if (reduceMotion) {
+                null
+            } else {
+                Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = if (isAmoled) 0.06f else 0.055f),
+                    0.45f to Color.Transparent,
+                    startY = 0f,
+                    endY = size.height,
+                )
+            }
+            onDrawBehind {
+                if (sheenBrush != null) {
+                    drawRect(brush = sheenBrush)
+                }
+            }
+        }
+        .border(
+            width = 0.65.dp,
+            brush = Brush.verticalGradient(
+                0.0f to Color.White.copy(alpha = borderTopAlpha),
+                1.0f to Color.White.copy(alpha = borderBottomAlpha),
+            ),
+            shape = shape,
+        )
+}
+
+enum class ScrollEdge {
+    Top,
+    Bottom,
+}
+
+/**
+ * Ultra-lightweight GPU fading edge gradient anchored at the top or bottom of feed viewports
+ * so stream cards and category art soften gently under sticky headers and floating navigation chrome.
+ */
+@Composable
+fun ScrollEdgeFadeOverlay(
+    edge: ScrollEdge,
+    height: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val base = NitroColors.Background
+    val brush = remember(edge, base) {
+        if (edge == ScrollEdge.Top) {
+            Brush.verticalGradient(
+                0.0f to base,
+                0.45f to base.copy(alpha = 0.65f),
+                1.0f to Color.Transparent,
+            )
+        } else {
+            Brush.verticalGradient(
+                0.0f to Color.Transparent,
+                0.42f to base.copy(alpha = 0.78f),
+                0.82f to base.copy(alpha = 0.96f),
+                1.0f to base,
+            )
+        }
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .background(brush),
+    )
+}
 
 /** Subtle 0.97 spatial-spring press scale on GPU graphicsLayer (instant snap if Reduce Motion). */
 fun Modifier.pressScale(interactionSource: MutableInteractionSource): Modifier = composed {

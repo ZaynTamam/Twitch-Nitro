@@ -48,16 +48,23 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -65,6 +72,7 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -78,6 +86,8 @@ import com.twitchnitro.app.player.VideoPlayerEngine
 import com.twitchnitro.app.ui.components.ChannelAvatar
 import com.twitchnitro.app.ui.components.FollowToggleButton
 import com.twitchnitro.app.ui.components.LiveDot
+import com.twitchnitro.app.ui.components.ScrollEdge
+import com.twitchnitro.app.ui.components.ScrollEdgeFadeOverlay
 import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
@@ -95,6 +105,8 @@ fun HomeScreen(
     previewState: FeedPreviewState = FeedPreviewState(),
     autoplayPreviewEnabled: Boolean = false,
     longPressPreviewEnabled: Boolean = false,
+    bottomContentPadding: Dp = 96.dp,
+    onFeedScrollDelta: (scrollDownDeltaPx: Float, isAtTop: Boolean) -> Unit = { _, _ -> },
     onSelectTab: (FeedTab) -> Unit,
     onSelectHomeCategory: (String?) -> Unit,
     onRefresh: () -> Unit,
@@ -115,6 +127,33 @@ fun HomeScreen(
             state.channels
         } else {
             state.channels.filter { it.gameName == selected }
+        }
+    }
+
+    val latestOnFeedScroll by rememberUpdatedState(onFeedScrollDelta)
+    val isFeedAtTop by remember(feedListState) {
+        derivedStateOf {
+            feedListState.firstVisibleItemIndex == 0 && feedListState.firstVisibleItemScrollOffset == 0
+        }
+    }
+    LaunchedEffect(isFeedAtTop) {
+        if (isFeedAtTop) {
+            latestOnFeedScroll(0f, true)
+        }
+    }
+    val latestIsAtTop by rememberUpdatedState(isFeedAtTop)
+    val chromeScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && consumed.y != 0f) {
+                    latestOnFeedScroll(-consumed.y, latestIsAtTop)
+                }
+                return Offset.Zero
+            }
         }
     }
 
@@ -152,7 +191,12 @@ fun HomeScreen(
 
         HorizontalDivider(thickness = 0.5.dp, color = NitroColors.SurfaceElevated)
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .nestedScroll(chromeScrollConnection),
+        ) {
             PullToRefreshBox(
                 isRefreshing = state.isRefreshing,
                 onRefresh = onRefresh,
@@ -188,6 +232,7 @@ fun HomeScreen(
                     isLocalFollowingTab && filteredChannels.isEmpty() -> {
                         LocalFollowingAllOfflineList(
                             favorites = state.localFavorites,
+                            bottomContentPadding = bottomContentPadding,
                             onUnfollow = { fav ->
                                 onToggleFollow(fav.login, fav.displayName, fav.avatarUrl, fav.isPartner)
                             },
@@ -222,7 +267,7 @@ fun HomeScreen(
                         LazyColumn(
                             state = feedListState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 6.dp, bottom = 18.dp),
+                            contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
                         ) {
                             itemsIndexed(
                                 items = filteredChannels,
@@ -267,6 +312,16 @@ fun HomeScreen(
                     }
                 }
             }
+            ScrollEdgeFadeOverlay(
+                edge = ScrollEdge.Top,
+                height = 16.dp,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+            ScrollEdgeFadeOverlay(
+                edge = ScrollEdge.Bottom,
+                height = 104.dp,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }
@@ -866,12 +921,13 @@ private fun LocalFollowingEmptyBlock(onOpenLogin: () -> Unit) {
 @Composable
 private fun LocalFollowingAllOfflineList(
     favorites: List<SavedFavoriteChannel>,
+    bottomContentPadding: Dp = 96.dp,
     onUnfollow: (SavedFavoriteChannel) -> Unit,
     onOpenFavorite: (SavedFavoriteChannel) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp),
+        contentPadding = PaddingValues(top = 6.dp, bottom = bottomContentPadding),
     ) {
         item(key = "__local_offline_header__") {
             Column(

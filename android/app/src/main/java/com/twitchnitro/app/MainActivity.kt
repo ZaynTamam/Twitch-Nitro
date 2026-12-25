@@ -21,6 +21,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -30,10 +31,10 @@ import androidx.compose.foundation.gestures.AnchoredDraggableState
 import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.gestures.snapTo
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -76,7 +78,10 @@ import com.twitchnitro.app.player.PlayerEngineRegistry
 import com.twitchnitro.app.player.VideoPlayerEngine
 import com.twitchnitro.app.player.shouldAllowAutoplayPreview
 import com.twitchnitro.app.player.shouldAllowLongPressPreview
+import com.twitchnitro.app.ui.components.FloatingPillBottomMargin
+import com.twitchnitro.app.ui.components.FloatingPillHeight
 import com.twitchnitro.app.ui.components.MainNavTab
+import com.twitchnitro.app.ui.components.MiniPlayerFloatingGap
 import com.twitchnitro.app.ui.components.NitroBottomNavBar
 import com.twitchnitro.app.ui.screens.BrowseScreen
 import com.twitchnitro.app.ui.screens.BrowseTab
@@ -89,10 +94,12 @@ import com.twitchnitro.app.ui.screens.PersistentPlayerOverlay
 import com.twitchnitro.app.ui.screens.PlayerSheetAnchor
 import com.twitchnitro.app.ui.screens.PlayerViewModel
 import com.twitchnitro.app.ui.screens.ProfileScreen
+import com.twitchnitro.app.ui.theme.FloatingBarScrollState
 import com.twitchnitro.app.ui.theme.NitroColors
 import com.twitchnitro.app.ui.theme.NitroMotion
 import com.twitchnitro.app.ui.theme.NitroTheme
 import com.twitchnitro.app.ui.theme.bottomBarTranslationFraction
+import com.twitchnitro.app.ui.theme.reduceFloatingBarScroll
 import kotlinx.coroutines.launch
 
 sealed interface NitroRoute {
@@ -339,6 +346,7 @@ private fun TwitchNitroRoot(
     onRequestPip: () -> Unit,
 ) {
     val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val reduceMotion = NitroMotion.rememberReduceMotionEnabled()
     val scope = rememberCoroutineScope()
@@ -350,6 +358,7 @@ private fun TwitchNitroRoot(
     val predictiveBackProgress = remember { Animatable(0f) }
     var bottomBarHeightPx by remember { mutableFloatStateOf(0f) }
     var maxCollapseOffsetPx by remember { mutableFloatStateOf(1f) }
+    var floatingBarScrollState by remember { mutableStateOf(FloatingBarScrollState()) }
 
     var selectedNavTab by rememberSaveable {
         mutableStateOf(
@@ -463,12 +472,46 @@ private fun TwitchNitroRoot(
         isFeedVisible = isFeedVisible,
     )
 
+    val revealBottomChrome: () -> Unit = remember {
+        {
+            if (!floatingBarScrollState.isVisible || floatingBarScrollState.accumulatedDeltaPx != 0f) {
+                floatingBarScrollState = FloatingBarScrollState(isVisible = true, accumulatedDeltaPx = 0f)
+            }
+        }
+    }
+    val hideThresholdPx = with(density) { 26.dp.toPx() }
+    val showThresholdPx = with(density) { 10.dp.toPx() }
+    val onFeedScrollDelta: (Float, Boolean) -> Unit = remember(hideThresholdPx, showThresholdPx) {
+        { scrollDownDeltaPx, isAtTop ->
+            val next = reduceFloatingBarScroll(
+                current = floatingBarScrollState,
+                scrollDownDeltaPx = scrollDownDeltaPx,
+                hideThresholdPx = hideThresholdPx,
+                showThresholdPx = showThresholdPx,
+                isAtTop = isAtTop,
+            )
+            if (next != floatingBarScrollState) {
+                floatingBarScrollState = next
+            }
+        }
+    }
+    val isBottomChromeVisible = floatingBarScrollState.isVisible ||
+        selectedNavTab == MainNavTab.Profile ||
+        isPlayerExpandedOrDragging
+    val bottomChromeHiddenFraction by animateFloatAsState(
+        targetValue = if (isBottomChromeVisible) 0f else 1f,
+        animationSpec = NitroMotion.defaultSpatialSpec(reduceMotion),
+        label = "floatingPillAutoHide",
+    )
+
     LaunchedEffect(
         selectedNavTab,
         homeState.activeTab,
         homeState.activeBrowseTab,
         homeState.selectedBrowseCategory,
+        homeState.searchQuery.isNotEmpty(),
     ) {
+        revealBottomChrome()
         feedPreviewController.stop()
     }
 
@@ -582,89 +625,93 @@ private fun TwitchNitroRoot(
             .fillMaxSize()
             .background(NitroColors.Background),
     ) {
-        // Layer 1: Main App Scaffold (Home / Browse / Profile + standard NitroBottomNavBar)
-        val miniBarReservedPadding = if (activePlayerSession != null && !isPlayerExpandedOrDragging) {
-            MiniPlayerOverlayHeight
+        // Layer 1: Edge-to-edge Main Content (Home / Browse / Profile) + Floating Glass Pill Nav Bar
+        val navBarBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val isMiniPlayerDocked = activePlayerSession != null && !isPlayerExpandedOrDragging
+        val baseChromeClearance = navBarBottomDp + FloatingPillHeight + FloatingPillBottomMargin + 18.dp
+        val feedBottomContentPadding = if (isMiniPlayerDocked) {
+            baseChromeClearance + MiniPlayerOverlayHeight + MiniPlayerFloatingGap
         } else {
-            0.dp
+            baseChromeClearance
         }
-        Column(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(bottom = miniBarReservedPadding),
-            ) {
-                AnimatedContent(
-                    targetState = selectedNavTab,
-                    transitionSpec = {
-                        val enter = fadeIn(NitroMotion.fastEffectsSpec(reduceMotion)) +
-                            scaleIn(
-                                initialScale = if (reduceMotion) 1f else NitroMotion.TabEnterScale,
-                                animationSpec = NitroMotion.fastSpatialSpec(reduceMotion),
-                            )
-                        val exit = fadeOut(NitroMotion.fastEffectsSpec(reduceMotion))
-                        enter togetherWith exit
+
+        AnimatedContent(
+            targetState = selectedNavTab,
+            transitionSpec = {
+                val enter = fadeIn(NitroMotion.fastEffectsSpec(reduceMotion)) +
+                    scaleIn(
+                        initialScale = if (reduceMotion) 1f else NitroMotion.TabEnterScale,
+                        animationSpec = NitroMotion.fastSpatialSpec(reduceMotion),
+                    )
+                val exit = fadeOut(NitroMotion.fastEffectsSpec(reduceMotion))
+                enter togetherWith exit
+            },
+            label = "mainTabTransition",
+            modifier = Modifier.fillMaxSize(),
+        ) { tab ->
+            when (tab) {
+                MainNavTab.Home -> HomeScreen(
+                    state = homeState,
+                    previewController = feedPreviewController,
+                    previewState = previewState,
+                    autoplayPreviewEnabled = autoplayPreviewEnabled,
+                    longPressPreviewEnabled = longPressPreviewEnabled,
+                    bottomContentPadding = feedBottomContentPadding,
+                    onFeedScrollDelta = onFeedScrollDelta,
+                    onSelectTab = homeVm::selectTab,
+                    onSelectHomeCategory = homeVm::selectHomeCategory,
+                    onRefresh = { homeVm.refreshFeed(isPullToRefresh = true) },
+                    onOpenLogin = { selectedNavTab = MainNavTab.Profile },
+                    onToggleFollow = homeVm::toggleLocalFollow,
+                    onOpenChannel = openChannel,
+                )
+
+                MainNavTab.Browse -> BrowseScreen(
+                    state = homeState,
+                    previewController = feedPreviewController,
+                    previewState = previewState,
+                    autoplayPreviewEnabled = autoplayPreviewEnabled,
+                    longPressPreviewEnabled = longPressPreviewEnabled,
+                    bottomContentPadding = feedBottomContentPadding,
+                    onFeedScrollDelta = onFeedScrollDelta,
+                    onSelectBrowseTab = homeVm::selectBrowseTab,
+                    onSelectBrowseLanguage = homeVm::selectBrowseLanguage,
+                    onRefreshCategories = { homeVm.refreshCategories(isPullToRefresh = true) },
+                    onOpenCategory = homeVm::openBrowseCategory,
+                    onRefreshCategoryStreams = {
+                        homeVm.refreshSelectedBrowseCategory(isPullToRefresh = true)
                     },
-                    label = "mainTabTransition",
-                ) { tab ->
-                    when (tab) {
-                        MainNavTab.Home -> HomeScreen(
-                            state = homeState,
-                            previewController = feedPreviewController,
-                            previewState = previewState,
-                            autoplayPreviewEnabled = autoplayPreviewEnabled,
-                            longPressPreviewEnabled = longPressPreviewEnabled,
-                            onSelectTab = homeVm::selectTab,
-                            onSelectHomeCategory = homeVm::selectHomeCategory,
-                            onRefresh = { homeVm.refreshFeed(isPullToRefresh = true) },
-                            onOpenLogin = { selectedNavTab = MainNavTab.Profile },
-                            onToggleFollow = homeVm::toggleLocalFollow,
-                            onOpenChannel = openChannel,
-                        )
+                    onClearCategory = homeVm::clearBrowseCategory,
+                    onSearchQueryChange = homeVm::onSearchQueryChanged,
+                    onRefreshLiveChannels = {
+                        homeVm.refreshBrowseLiveChannels(isPullToRefresh = true)
+                    },
+                    onToggleFollow = homeVm::toggleLocalFollow,
+                    onOpenChannel = openChannel,
+                )
 
-                        MainNavTab.Browse -> BrowseScreen(
-                            state = homeState,
-                            previewController = feedPreviewController,
-                            previewState = previewState,
-                            autoplayPreviewEnabled = autoplayPreviewEnabled,
-                            longPressPreviewEnabled = longPressPreviewEnabled,
-                            onSelectBrowseTab = homeVm::selectBrowseTab,
-                            onSelectBrowseLanguage = homeVm::selectBrowseLanguage,
-                            onRefreshCategories = { homeVm.refreshCategories(isPullToRefresh = true) },
-                            onOpenCategory = homeVm::openBrowseCategory,
-                            onRefreshCategoryStreams = {
-                                homeVm.refreshSelectedBrowseCategory(isPullToRefresh = true)
-                            },
-                            onClearCategory = homeVm::clearBrowseCategory,
-                            onSearchQueryChange = homeVm::onSearchQueryChanged,
-                            onRefreshLiveChannels = {
-                                homeVm.refreshBrowseLiveChannels(isPullToRefresh = true)
-                            },
-                            onToggleFollow = homeVm::toggleLocalFollow,
-                            onOpenChannel = openChannel,
-                        )
-
-                        MainNavTab.Profile -> ProfileScreen(
-                            state = homeState,
-                            appSettings = appSettings,
-                            onSetAmoledBlack = homeVm::setAmoledBlack,
-                            onSetStartTab = homeVm::setStartTab,
-                            onSetDefaultWifiQuality = homeVm::setDefaultWifiQuality,
-                            onSetDefaultCellularQuality = homeVm::setDefaultCellularQuality,
-                            onSetLivePreviewMode = homeVm::setLivePreviewMode,
-                            onClientIdChange = homeVm::updateClientIdInput,
-                            onStartPkceSignIn = homeVm::startPkceSignIn,
-                            onAuthorizeUrlLaunched = homeVm::onAuthorizeUrlLaunched,
-                            onSignOut = homeVm::signOut,
-                        )
-                    }
-                }
+                MainNavTab.Profile -> ProfileScreen(
+                    state = homeState,
+                    appSettings = appSettings,
+                    bottomContentPadding = feedBottomContentPadding,
+                    onSetAmoledBlack = homeVm::setAmoledBlack,
+                    onSetStartTab = homeVm::setStartTab,
+                    onSetDefaultWifiQuality = homeVm::setDefaultWifiQuality,
+                    onSetDefaultCellularQuality = homeVm::setDefaultCellularQuality,
+                    onSetLivePreviewMode = homeVm::setLivePreviewMode,
+                    onClientIdChange = homeVm::updateClientIdInput,
+                    onStartPkceSignIn = homeVm::startPkceSignIn,
+                    onAuthorizeUrlLaunched = homeVm::onAuthorizeUrlLaunched,
+                    onSignOut = homeVm::signOut,
+                )
             }
+        }
 
+        if (!isLandscape && !isInPipMode) {
             NitroBottomNavBar(
                 selectedTab = selectedNavTab,
                 onSelectTab = { tab ->
+                    revealBottomChrome()
                     selectedNavTab = tab
                     if (tab == MainNavTab.Home) {
                         homeVm.ensureHomeFeedLoaded()
@@ -677,11 +724,16 @@ private fun TwitchNitroRoot(
                         }
                     }
                 },
+                isInteractive = isBottomChromeVisible && !isPlayerExpandedOrDragging,
                 modifier = Modifier
+                    .align(Alignment.BottomCenter)
                     .onSizeChanged { bottomBarHeightPx = it.height.toFloat() }
                     .graphicsLayer {
                         val p = overlayEffectiveProgress()
-                        translationY = bottomBarHeightPx * bottomBarTranslationFraction(p)
+                        val playerSlide = bottomBarTranslationFraction(p)
+                        val effectiveHide = maxOf(playerSlide, bottomChromeHiddenFraction)
+                        translationY = (bottomBarHeightPx + 16f) * effectiveHide
+                        alpha = (1f - effectiveHide * 1.15f).coerceIn(0f, 1f)
                     },
             )
         }
@@ -758,8 +810,10 @@ private fun TwitchNitroRoot(
                 dragState = playerDragState,
                 predictiveBackProgress = predictiveBackProgress,
                 bottomBarHeightPx = bottomBarHeightPx,
+                bottomChromeHiddenFractionProvider = { bottomChromeHiddenFraction },
                 maxCollapseOffsetPx = maxCollapseOffsetPx,
                 onUpdateMaxCollapseOffset = { maxCollapseOffsetPx = it },
+                onMiniPlayerInteract = revealBottomChrome,
                 avatarUrl = channel.avatarUrl,
                 isPartner = channel.isPartner,
                 isFollowing = isFollowedLocally,
@@ -791,6 +845,7 @@ private fun TwitchNitroRoot(
                     }
                 },
                 onExpand = {
+                    revealBottomChrome()
                     feedPreviewController.stop()
                     scope.launch {
                         predictiveBackProgress.snapTo(0f)

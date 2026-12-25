@@ -63,6 +63,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.twitchnitro.app.data.AppSettings
@@ -84,6 +85,7 @@ import kotlinx.coroutines.delay
 fun ProfileScreen(
     state: HomeUiState,
     appSettings: AppSettings = AppSettings(),
+    bottomContentPadding: Dp = 96.dp,
     onSetAmoledBlack: (Boolean) -> Unit = {},
     onSetStartTab: (StartTab) -> Unit = {},
     onSetDefaultWifiQuality: (DefaultQualityPref) -> Unit = {},
@@ -460,7 +462,7 @@ fun ProfileScreen(
             }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(bottomContentPadding))
         }
     }
 
