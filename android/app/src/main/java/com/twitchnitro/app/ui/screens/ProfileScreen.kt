@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.twitchnitro.app.data.AppSettings
 import com.twitchnitro.app.data.DefaultQualityPref
+import com.twitchnitro.app.data.LivePreviewMode
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.StartTab
 import com.twitchnitro.app.ui.components.ChannelAvatar
@@ -87,6 +88,7 @@ fun ProfileScreen(
     onSetStartTab: (StartTab) -> Unit = {},
     onSetDefaultWifiQuality: (DefaultQualityPref) -> Unit = {},
     onSetDefaultCellularQuality: (DefaultQualityPref) -> Unit = {},
+    onSetLivePreviewMode: (LivePreviewMode) -> Unit = {},
     onClientIdChange: (String) -> Unit,
     onStartPkceSignIn: () -> Unit,
     onAuthorizeUrlLaunched: () -> Unit,
@@ -469,6 +471,7 @@ fun ProfileScreen(
             onSetStartTab = onSetStartTab,
             onSetDefaultWifiQuality = onSetDefaultWifiQuality,
             onSetDefaultCellularQuality = onSetDefaultCellularQuality,
+            onSetLivePreviewMode = onSetLivePreviewMode,
             onDismiss = { showAppSettingsSheet = false },
         )
     }
@@ -482,6 +485,7 @@ private fun AppSettingsBottomSheet(
     onSetStartTab: (StartTab) -> Unit,
     onSetDefaultWifiQuality: (DefaultQualityPref) -> Unit,
     onSetDefaultCellularQuality: (DefaultQualityPref) -> Unit,
+    onSetLivePreviewMode: (LivePreviewMode) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -594,6 +598,11 @@ private fun AppSettingsBottomSheet(
 
             // Group 3: Playback
             SettingsSectionLabel("Playback")
+            LivePreviewPreferenceGrid(
+                selected = settings.livePreviewMode,
+                onSelect = onSetLivePreviewMode,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
             QualityPreferenceGrid(
                 title = "Default quality on Wi-Fi",
                 selected = settings.defaultWifiQuality,
@@ -618,6 +627,50 @@ private fun SettingsSectionLabel(title: String) {
         color = NitroColors.TwitchPurpleActive,
         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
     )
+}
+
+@Composable
+private fun LivePreviewPreferenceGrid(
+    selected: LivePreviewMode,
+    onSelect: (LivePreviewMode) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = "Live Preview",
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = NitroColors.TextPrimary,
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = "Muted inline preview in stream feeds",
+            fontSize = 12.sp,
+            color = NitroColors.TextSecondary,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        val rows = LivePreviewMode.entries.chunked(2)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            rows.forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    rowItems.forEach { mode ->
+                        SettingsOptionChip(
+                            label = mode.label,
+                            selected = selected == mode,
+                            onClick = { onSelect(mode) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

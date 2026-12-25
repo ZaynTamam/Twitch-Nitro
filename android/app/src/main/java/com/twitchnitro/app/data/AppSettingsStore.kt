@@ -40,12 +40,25 @@ enum class DefaultQualityPref(
     }
 }
 
+enum class LivePreviewMode(val label: String) {
+    OFF("Off"),
+    LONG_PRESS_ONLY("Long-press"),
+    WIFI_ONLY("Wi-Fi only"),
+    ALWAYS("Always");
+
+    companion object {
+        fun fromStored(raw: String?): LivePreviewMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: WIFI_ONLY
+    }
+}
+
 @Immutable
 data class AppSettings(
     val amoledBlack: Boolean = false,
     val startTab: StartTab = StartTab.HOME_LIVE,
     val defaultWifiQuality: DefaultQualityPref = DefaultQualityPref.AUTO,
     val defaultCellularQuality: DefaultQualityPref = DefaultQualityPref.AUTO,
+    val livePreviewMode: LivePreviewMode = LivePreviewMode.WIFI_ONLY,
 )
 
 /**
@@ -60,6 +73,7 @@ class AppSettingsStore(private val context: Context) {
             startTab = StartTab.fromStored(prefs[KEY_START_TAB]),
             defaultWifiQuality = DefaultQualityPref.fromStored(prefs[KEY_DEFAULT_WIFI_QUALITY]),
             defaultCellularQuality = DefaultQualityPref.fromStored(prefs[KEY_DEFAULT_CELLULAR_QUALITY]),
+            livePreviewMode = LivePreviewMode.fromStored(prefs[KEY_LIVE_PREVIEW_MODE]),
         )
     }
 
@@ -89,10 +103,17 @@ class AppSettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun setLivePreviewMode(mode: LivePreviewMode) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_LIVE_PREVIEW_MODE] = mode.name
+        }
+    }
+
     companion object {
         private val KEY_AMOLED_BLACK = booleanPreferencesKey("amoled_black")
         private val KEY_START_TAB = stringPreferencesKey("start_tab")
         private val KEY_DEFAULT_WIFI_QUALITY = stringPreferencesKey("default_wifi_quality")
         private val KEY_DEFAULT_CELLULAR_QUALITY = stringPreferencesKey("default_cellular_quality")
+        private val KEY_LIVE_PREVIEW_MODE = stringPreferencesKey("live_preview_mode")
     }
 }

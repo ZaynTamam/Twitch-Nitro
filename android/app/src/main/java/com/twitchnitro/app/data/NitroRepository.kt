@@ -3,6 +3,7 @@ package com.twitchnitro.app.data
 import android.content.Context
 import com.twitchnitro.app.BuildConfig
 import com.twitchnitro.app.player.isOnCellularNetwork
+import com.twitchnitro.app.player.isOnUnmeteredWifi
 import com.twitchnitro.app.ui.theme.NitroColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -206,7 +207,14 @@ class NitroRepository(context: Context) {
         appSettingsStore.setDefaultCellularQuality(pref)
     }
 
+    suspend fun setLivePreviewMode(mode: LivePreviewMode) = withContext(Dispatchers.IO) {
+        _appSettings.value = _appSettings.value.copy(livePreviewMode = mode)
+        appSettingsStore.setLivePreviewMode(mode)
+    }
+
     fun isOnCellularNetwork(): Boolean = isOnCellularNetwork(appContext)
+
+    fun isOnUnmeteredWifi(): Boolean = isOnUnmeteredWifi(appContext)
 
     suspend fun fetchPublicTopStreams(
         limit: UInt = 30u,
