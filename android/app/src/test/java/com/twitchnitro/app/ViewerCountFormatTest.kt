@@ -10,6 +10,9 @@ import com.twitchnitro.app.data.encodePendingPkce
 import com.twitchnitro.app.data.toggleLocalFollowList
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.QualityOption
+import com.twitchnitro.app.player.SleepTimerController
+import com.twitchnitro.app.player.formatSleepTimerBadgeMinutes
+import com.twitchnitro.app.player.formatSleepTimerCountdown
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatChatTimestamp
 import com.twitchnitro.app.ui.components.formatViewerCount
@@ -20,9 +23,11 @@ import com.twitchnitro.app.ui.screens.ChatSegmentUi
 import com.twitchnitro.app.ui.screens.LiveChannelUi
 import com.twitchnitro.app.ui.screens.canAttachToEngine
 import com.twitchnitro.app.ui.screens.deriveHomeCategoryChips
+import com.twitchnitro.app.ui.screens.formatLiveUptime
 import com.twitchnitro.app.ui.screens.formatQualityLabel
 import com.twitchnitro.app.ui.screens.formatRoomStateSummary
 import com.twitchnitro.app.ui.screens.mergeChatBuffer
+import com.twitchnitro.app.ui.screens.parseStartedAtEpochMs
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -257,5 +262,76 @@ class ViewerCountFormatTest {
         assertEquals("", formatChatTimestamp(0L, ZoneOffset.UTC))
         // 2026-12-25T07:05:00Z
         assertEquals("07:05", formatChatTimestamp(1_798_182_300_000L, ZoneOffset.UTC))
+    }
+
+    @Test
+    fun parseStartedAtAndFormatLiveUptimeHandlesValidShortLongNegativeAndNull() {
+        assertNull(parseStartedAtEpochMs(null))
+        assertNull(parseStartedAtEpochMs(""))
+        assertNull(parseStartedAtEpochMs("not-a-timestamp"))
+        assertNull(formatLiveUptime(null, 1_000_000L))
+
+        val startMs = parseStartedAtEpochMs("2026-12-25T03:00:00Z")
+        assertEquals(1_798_167_600_000L, startMs)
+
+        // Negative elapsed (clock skew / future timestamp) -> hidden (null)
+        assertNull(formatLiveUptime(startMs, startMs!! - 5_000L))
+
+        // Under 1 hour -> MM:SS
+        assertEquals("08:09", formatLiveUptime(startMs, startMs + (8 * 60 + 9) * 1_000L))
+
+        // 1 hour or more -> HH:MM:SS
+        assertEquals(
+            "02:14:08",
+            formatLiveUptime(startMs, startMs + (2 * 3_600 + 14 * 60 + 8) * 1_000L),
+        )
+    }
+
+    @Test
+    fun sleepTimerControllerSetsCancelsAndTriggersOnDeadlineDeterministically() {
+        var fakeNow = 10_000L
+        var scheduledAction: (() -> Unit)? = null
+        var scheduledDelayMs = -1L
+        var expiredCount = 0
+
+        val controller = SleepTimerController(
+            nowElapsedMs = { fakeNow },
+            scheduleDelay = { delayMs, action ->
+                scheduledDelayMs = delayMs
+                scheduledAction = action
+                {
+                    if (scheduledAction === action) {
+                        scheduledAction = null
+                    }
+                }
+            },
+            onExpired = { expiredCount += 1 },
+        )
+
+        // Set 15 min preset
+        controller.setMinutes(15)
+        assertEquals(900_000L, scheduledDelayMs)
+        assertEquals(910_000L, controller.deadlineElapsedMs.value)
+        assertEquals(15, controller.selectedPresetMinutes.value)
+        assertEquals(900_000L, controller.remainingMs())
+        assertEquals("15:00", formatSleepTimerCountdown(900_000L))
+        assertEquals("15m", formatSleepTimerBadgeMinutes(900_000L))
+
+        // Manual stop/cancel prevents expiration and resets state
+        controller.cancel()
+        assertNull(controller.deadlineElapsedMs.value)
+        assertNull(controller.selectedPresetMinutes.value)
+        assertNull(scheduledAction)
+        assertEquals(0, expiredCount)
+
+        // Set 30 min preset and advance to expiration
+        fakeNow = 50_000L
+        controller.setMinutes(30)
+        assertEquals(1_850_000L, controller.deadlineElapsedMs.value)
+        fakeNow = 1_850_000L
+        scheduledAction?.invoke()
+        assertEquals(1, expiredCount)
+        assertNull(controller.deadlineElapsedMs.value)
+        assertNull(controller.selectedPresetMinutes.value)
     }
 }

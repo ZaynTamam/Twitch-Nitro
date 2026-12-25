@@ -11,6 +11,9 @@ import com.twitchnitro.app.data.suspendRunCatching
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.QualityOption
 import com.twitchnitro.app.player.VideoPlayerEngine
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -72,10 +75,13 @@ data class PlayerScreenUiState(
     val displayName: String = "",
     val title: String = "",
     val viewerCount: Long = 0L,
+    val startedAt: String = "",
     val isResolvingStream: Boolean = true,
     val resolveError: String? = null,
     val qualities: List<QualityOption> = emptyList(),
     val playback: PlayerPlaybackState = PlayerPlaybackState(),
+    val sleepTimerDeadlineMs: Long? = null,
+    val sleepTimerPresetMinutes: Int? = null,
     val chatState: FfiChatConnectionState = FfiChatConnectionState.CONNECTING,
     val roomState: ChatRoomStateUi = ChatRoomStateUi(),
     val chatSettings: ChatSettings = ChatSettings(),
@@ -94,6 +100,7 @@ class PlayerViewModel(
     private val broadcasterId: String,
     title: String,
     viewerCount: Long,
+    startedAt: String = "",
 ) : ViewModel() {
 
     private val initialPlayback = playerEngine.state.value
@@ -105,9 +112,12 @@ class PlayerViewModel(
             displayName = displayName.ifBlank { channelLogin },
             title = title,
             viewerCount = viewerCount,
+            startedAt = startedAt.ifBlank { if (attachedOnInit) initialPlayback.activeStartedAt else "" },
             isResolvingStream = !attachedOnInit,
             qualities = if (attachedOnInit) initialPlayback.availableQualities else emptyList(),
             playback = initialPlayback,
+            sleepTimerDeadlineMs = playerEngine.sleepTimerDeadlineMs.value,
+            sleepTimerPresetMinutes = playerEngine.sleepTimerPresetMinutes.value,
             chatSettings = repo.chatSettings.value,
             canSendChat = repo.credentials.value != null,
         ),
@@ -139,6 +149,16 @@ class PlayerViewModel(
                         qualities = syncedQualities,
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            playerEngine.sleepTimerDeadlineMs.collect { deadline ->
+                _uiState.update { it.copy(sleepTimerDeadlineMs = deadline) }
+            }
+        }
+        viewModelScope.launch {
+            playerEngine.sleepTimerPresetMinutes.collect { preset ->
+                _uiState.update { it.copy(sleepTimerPresetMinutes = preset) }
             }
         }
         viewModelScope.launch {
@@ -228,6 +248,7 @@ class PlayerViewModel(
                             displayName = _uiState.value.displayName,
                             broadcasterId = broadcasterId,
                             viewerCount = _uiState.value.viewerCount,
+                            startedAt = _uiState.value.startedAt,
                         )
                     },
                     onFailure = { err ->
@@ -384,6 +405,10 @@ class PlayerViewModel(
 
     fun toggleMute() = playerEngine.toggleMute()
 
+    fun setSleepTimerMinutes(minutes: Int?) {
+        playerEngine.setSleepTimerMinutes(minutes)
+    }
+
     fun toggleSideChat() {
         _uiState.update { it.copy(showSideChatInLandscape = !it.showSideChatInLandscape) }
     }
@@ -465,6 +490,7 @@ class PlayerViewModel(
         private val broadcasterId: String,
         private val title: String,
         private val viewerCount: Long,
+        private val startedAt: String = "",
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -476,12 +502,41 @@ class PlayerViewModel(
                 broadcasterId = broadcasterId,
                 title = title,
                 viewerCount = viewerCount,
+                startedAt = startedAt,
             ) as T
         }
     }
 
     companion object {
         private const val MAX_CHAT_MESSAGES = 400
+    }
+}
+
+internal fun parseStartedAtEpochMs(startedAt: String?): Long? {
+    val trimmed = startedAt?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    runCatching { Instant.parse(trimmed).toEpochMilli() }.getOrNull()?.let { return it }
+    runCatching { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrNull()?.let { return it }
+    val numeric = trimmed.toLongOrNull() ?: return null
+    if (numeric <= 0L) return null
+    return if (numeric >= 100_000_000_000L) numeric else numeric * 1_000L
+}
+
+internal fun formatLiveUptime(
+    startedAtEpochMs: Long?,
+    nowEpochMs: Long = System.currentTimeMillis(),
+): String? {
+    if (startedAtEpochMs == null) return null
+    val elapsedMs = nowEpochMs - startedAtEpochMs
+    if (elapsedMs < 0L) return null
+    val totalSecs = elapsedMs / 1_000L
+    val hours = totalSecs / 3_600L
+    val mins = (totalSecs % 3_600L) / 60L
+    val secs = totalSecs % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%02d:%02d:%02d", hours, mins, secs)
+    } else {
+        String.format(Locale.US, "%02d:%02d", mins, secs)
     }
 }
 

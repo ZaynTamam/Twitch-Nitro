@@ -1,9 +1,12 @@
 package com.twitchnitro.app.ui.screens
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.media.AudioManager
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -38,8 +41,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
@@ -90,7 +94,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.ContentFrame
 import com.twitchnitro.app.data.ChatFontSizePreset
 import com.twitchnitro.app.player.QualityOption
+import com.twitchnitro.app.player.SleepTimerController
 import com.twitchnitro.app.player.VideoPlayerEngine
+import com.twitchnitro.app.player.formatSleepTimerBadgeMinutes
+import com.twitchnitro.app.player.formatSleepTimerCountdown
 import com.twitchnitro.app.ui.components.ChannelAvatar
 import com.twitchnitro.app.ui.components.ChatPanel
 import com.twitchnitro.app.ui.components.FollowToggleButton
@@ -129,12 +136,15 @@ fun PlayerScreen(
     onSelectChatFontSize: (ChatFontSizePreset) -> Unit = {},
     onToggleChatTimestamps: (Boolean) -> Unit = {},
     onToggleChatAnimateEmotes: (Boolean) -> Unit = {},
+    onSelectSleepTimerMinutes: (Int?) -> Unit = {},
 ) {
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val currentView = LocalView.current
+    val context = LocalContext.current
     var showHud by remember { mutableStateOf(true) }
     var showQualitySheet by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
 
     BackHandler(enabled = isLandscape && !isInPipMode) {
         onExitFullscreen()
@@ -219,6 +229,8 @@ fun PlayerScreen(
                 onTogglePlayPause = onTogglePlayPause,
                 onToggleMute = onToggleMute,
                 onOpenQuality = { showQualitySheet = true },
+                onOpenSleepTimer = { showSleepTimerSheet = true },
+                onShare = { shareStreamLink(context, state.channelLogin) },
                 onToggleFullscreen = onToggleFullscreen,
                 onEnterPip = onEnterPip,
                 onToggleSideChat = onToggleSideChat,
@@ -262,6 +274,8 @@ fun PlayerScreen(
                 onTogglePlayPause = onTogglePlayPause,
                 onToggleMute = onToggleMute,
                 onOpenQuality = { showQualitySheet = true },
+                onOpenSleepTimer = { showSleepTimerSheet = true },
+                onShare = { shareStreamLink(context, state.channelLogin) },
                 onToggleFullscreen = onToggleFullscreen,
                 onEnterPip = onEnterPip,
                 onToggleSideChat = onToggleSideChat,
@@ -313,6 +327,18 @@ fun PlayerScreen(
             onDismiss = { showQualitySheet = false },
         )
     }
+
+    if (showSleepTimerSheet) {
+        SleepTimerBottomSheet(
+            deadlineElapsedMs = state.sleepTimerDeadlineMs,
+            activePresetMinutes = state.sleepTimerPresetMinutes,
+            onSelectMinutes = { mins ->
+                onSelectSleepTimerMinutes(mins)
+                showSleepTimerSheet = false
+            },
+            onDismiss = { showSleepTimerSheet = false },
+        )
+    }
 }
 
 @OptIn(UnstableApi::class)
@@ -346,6 +372,8 @@ private fun VideoStage(
     onTogglePlayPause: () -> Unit,
     onToggleMute: () -> Unit,
     onOpenQuality: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onShare: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onEnterPip: () -> Unit,
     onToggleSideChat: () -> Unit,
@@ -423,6 +451,41 @@ private fun VideoStage(
             },
     ) {
         val errorText = state.resolveError ?: state.playback.errorMessage
+        val isHudVisible = showHud && errorText == null
+        val startedAtEpochMs = remember(state.startedAt) { parseStartedAtEpochMs(state.startedAt) }
+        var uptimeText by remember(startedAtEpochMs) {
+            mutableStateOf(formatLiveUptime(startedAtEpochMs))
+        }
+        var sleepBadgeText by remember(state.sleepTimerDeadlineMs) {
+            mutableStateOf(
+                state.sleepTimerDeadlineMs?.let { deadline ->
+                    formatSleepTimerBadgeMinutes((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+                },
+            )
+        }
+
+        // Tick uptime 1s loop ONLY while HUD is visible; stops completely when HUD hides.
+        LaunchedEffect(isHudVisible, startedAtEpochMs) {
+            if (!isHudVisible || startedAtEpochMs == null) return@LaunchedEffect
+            while (true) {
+                uptimeText = formatLiveUptime(startedAtEpochMs)
+                delay(1_000L)
+            }
+        }
+
+        // Keep Sleep Timer badge fresh ONLY while HUD is visible and timer is active.
+        LaunchedEffect(isHudVisible, state.sleepTimerDeadlineMs) {
+            val deadline = state.sleepTimerDeadlineMs
+            if (!isHudVisible || deadline == null) {
+                if (deadline == null) sleepBadgeText = null
+                return@LaunchedEffect
+            }
+            while (true) {
+                val rem = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                sleepBadgeText = formatSleepTimerBadgeMinutes(rem)
+                delay(15_000L)
+            }
+        }
         if (state.playback.isAudioOnly) {
             Box(
                 modifier = Modifier
@@ -518,7 +581,7 @@ private fun VideoStage(
 
         // Official Twitch-styled translucent HUD overlay (ONLY when tapped)
         AnimatedVisibility(
-            visible = showHud && errorText == null,
+            visible = isHudVisible,
             enter = fadeIn(tween(NitroMotion.HudEnterMs, easing = NitroMotion.EaseOut)),
             exit = fadeOut(tween(NitroMotion.HudExitMs, easing = NitroMotion.EaseOut)),
             modifier = Modifier.fillMaxSize(),
@@ -528,7 +591,7 @@ private fun VideoStage(
                     .fillMaxSize()
                     .background(NitroColors.HudScrim),
             ) {
-                // Top HUD row: Collapse chevron (portrait) / Back arrow (landscape) + PiP + SideChat + Settings gear
+                // Top HUD row: Collapse/Back (left) | Share + Sleep Timer + PiP + SideChat + Quality (right)
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -536,7 +599,7 @@ private fun VideoStage(
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(42.dp)) {
                         Icon(
                             imageVector = if (isLandscape) {
                                 Icons.AutoMirrored.Rounded.ArrowBack
@@ -566,27 +629,75 @@ private fun VideoStage(
                     } else {
                         Spacer(modifier = Modifier.weight(1f))
                     }
-                    IconButton(onClick = onEnterPip) {
+                    IconButton(onClick = onShare, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            imageVector = Icons.Outlined.Share,
+                            contentDescription = "Share stream",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    val sleepActive = state.sleepTimerDeadlineMs != null
+                    if (sleepActive && sleepBadgeText != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(NitroColors.PillScrim)
+                                .clickable(onClick = onOpenSleepTimer)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Bedtime,
+                                contentDescription = "Sleep timer",
+                                tint = NitroColors.TwitchPurpleActive,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = sleepBadgeText.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = NitroColors.TwitchPurpleActive,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                maxLines = 1,
+                            )
+                        }
+                    } else {
+                        IconButton(onClick = onOpenSleepTimer, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                imageVector = Icons.Outlined.Bedtime,
+                                contentDescription = "Sleep timer",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    IconButton(onClick = onEnterPip, modifier = Modifier.size(40.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.PictureInPictureAlt,
                             contentDescription = "Picture in Picture",
                             tint = Color.White,
+                            modifier = Modifier.size(21.dp),
                         )
                     }
                     if (isLandscape) {
-                        IconButton(onClick = onToggleSideChat) {
+                        IconButton(onClick = onToggleSideChat, modifier = Modifier.size(40.dp)) {
                             Icon(
                                 imageVector = Icons.Rounded.ChatBubbleOutline,
                                 contentDescription = "Toggle chat",
                                 tint = if (state.showSideChatInLandscape) Color.White else NitroColors.TextMuted,
+                                modifier = Modifier.size(21.dp),
                             )
                         }
                     }
-                    IconButton(onClick = onOpenQuality) {
+                    IconButton(onClick = onOpenQuality, modifier = Modifier.size(40.dp)) {
                         Icon(
                             imageVector = Icons.Outlined.Settings,
                             contentDescription = "Stream quality",
                             tint = Color.White,
+                            modifier = Modifier.size(21.dp),
                         )
                     }
                 }
@@ -608,17 +719,19 @@ private fun VideoStage(
                     }
                 }
 
-                // Bottom HUD row: Live + Viewer translucent pills (left) | Quality + Mute + Fullscreen (right)
+                // Bottom HUD row: Unified Live + Viewers + Uptime pill (left) | Quality + Mute + Fullscreen (right)
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 4.dp, bottom = 4.dp),
+                        .padding(start = 10.dp, end = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                        contentAlignment = Alignment.CenterStart,
                     ) {
                         Row(
                             modifier = Modifier
@@ -628,42 +741,54 @@ private fun VideoStage(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            LiveDot(size = 7.dp)
+                        LiveDot(size = 6.dp)
+                        Text(
+                            text = "LIVE",
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            lineHeight = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                        if (state.viewerCount > 0L) {
                             Text(
-                                text = "LIVE",
-                                color = Color.White,
-                                fontSize = 12.sp,
+                                text = "·",
+                                color = NitroColors.TextSecondary,
+                                fontSize = 11.5.sp,
                                 lineHeight = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = formatViewerCount(state.viewerCount),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                maxLines = 1,
                             )
                         }
-                        if (state.viewerCount > 0L) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(NitroColors.PillScrim)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Person,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = formatViewerCount(state.viewerCount),
+                        val uptime = uptimeText
+                        if (!uptime.isNullOrEmpty()) {
+                            Text(
+                                text = "·",
+                                color = NitroColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                                lineHeight = 14.sp,
+                            )
+                            Text(
+                                text = uptime,
+                                style = MaterialTheme.typography.labelSmall.copy(
                                     color = Color.White,
-                                    fontSize = 12.sp,
-                                    lineHeight = 14.sp,
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Medium,
-                                )
-                            }
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         }
                     }
-
-                    Spacer(modifier = Modifier.weight(1f))
 
                     val activeLabel = state.qualities
                         .firstOrNull { it.id == state.playback.activeQualityId }
@@ -672,12 +797,13 @@ private fun VideoStage(
                         text = activeLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
+                        maxLines = 1,
                         modifier = Modifier
                             .clip(RoundedCornerShape(5.dp))
                             .clickable(onClick = onOpenQuality)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
                     )
-                    IconButton(onClick = onToggleMute) {
+                    IconButton(onClick = onToggleMute, modifier = Modifier.size(40.dp)) {
                         Icon(
                             imageVector = if (state.playback.isMuted) {
                                 Icons.AutoMirrored.Rounded.VolumeOff
@@ -686,13 +812,15 @@ private fun VideoStage(
                             },
                             contentDescription = if (state.playback.isMuted) "Unmute" else "Mute",
                             tint = Color.White,
+                            modifier = Modifier.size(21.dp),
                         )
                     }
-                    IconButton(onClick = onToggleFullscreen) {
+                    IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(40.dp)) {
                         Icon(
                             imageVector = if (isLandscape) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                             contentDescription = if (isLandscape) "Exit fullscreen" else "Fullscreen",
                             tint = Color.White,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
@@ -822,6 +950,126 @@ private fun QualityBottomSheet(
                 ) {
                     Text(
                         text = option.label,
+                        fontSize = 15.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) NitroColors.TwitchPurpleActive else NitroColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = NitroColors.TwitchPurpleActive,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun shareStreamLink(context: Context, channelLogin: String) {
+    val cleanLogin = channelLogin.trim()
+    if (cleanLogin.isEmpty()) return
+    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, "https://twitch.tv/$cleanLogin")
+    }
+    try {
+        context.startActivity(Intent.createChooser(sendIntent, "Share stream"))
+    } catch (_: ActivityNotFoundException) {
+        // No share target available on device.
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SleepTimerBottomSheet(
+    deadlineElapsedMs: Long?,
+    activePresetMinutes: Int?,
+    onSelectMinutes: (Int?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var remainingMs by remember(deadlineElapsedMs) {
+        mutableStateOf(
+            deadlineElapsedMs?.let { (it - SystemClock.elapsedRealtime()).coerceAtLeast(0L) },
+        )
+    }
+
+    // Tick countdown ONLY while this sheet is open and a timer is active.
+    LaunchedEffect(deadlineElapsedMs) {
+        if (deadlineElapsedMs == null) {
+            remainingMs = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            val rem = (deadlineElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            remainingMs = rem
+            if (rem <= 0L) break
+            delay(1_000L)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = NitroColors.Surface,
+        contentColor = NitroColors.TextPrimary,
+        scrimColor = NitroColors.CanvasBlack.copy(alpha = 0.72f),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Sleep Timer",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = NitroColors.TextPrimary,
+                )
+                val rem = remainingMs
+                if (rem != null && rem > 0L) {
+                    Text(
+                        text = "Stops in ${formatSleepTimerCountdown(rem)}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = NitroColors.TwitchPurpleActive,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+
+            val options: List<Pair<Int?, String>> = listOf(null to "Off") +
+                SleepTimerController.PRESET_MINUTES.map { it to "$it min" }
+
+            options.forEach { (minutes, label) ->
+                val selected = if (minutes == null) {
+                    deadlineElapsedMs == null
+                } else {
+                    deadlineElapsedMs != null && activePresetMinutes == minutes
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clickable { onSelectMinutes(minutes) }
+                        .padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = label,
                         fontSize = 15.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (selected) NitroColors.TwitchPurpleActive else NitroColors.TextPrimary,

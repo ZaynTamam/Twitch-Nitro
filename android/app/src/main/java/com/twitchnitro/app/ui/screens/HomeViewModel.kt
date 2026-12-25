@@ -57,6 +57,7 @@ data class LiveChannelUi(
     val thumbnailUrl: String,
     val avatarUrl: String,
     val isPartner: Boolean = false,
+    val startedAt: String = "",
 )
 
 @Immutable
@@ -707,6 +708,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
         thumbnailUrl = c.thumbnailUrl,
         avatarUrl = c.avatarUrl,
         isPartner = c.isPartner,
+        startedAt = c.startedAt,
     )
 
     private fun toSearchUi(c: FfiChannelSearchItem): SearchResultUi = SearchResultUi(

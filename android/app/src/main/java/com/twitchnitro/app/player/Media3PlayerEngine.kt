@@ -33,6 +33,12 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
     private val _state = MutableStateFlow(PlayerPlaybackState())
     override val state: StateFlow<PlayerPlaybackState> = _state.asStateFlow()
 
+    private val sleepTimer = SleepTimerController(
+        onExpired = { stop() },
+    )
+    override val sleepTimerDeadlineMs: StateFlow<Long?> = sleepTimer.deadlineElapsedMs
+    override val sleepTimerPresetMinutes: StateFlow<Int?> = sleepTimer.selectedPresetMinutes
+
     private var currentChannelLogin = ""
     private var currentTitle = ""
     private var currentMasterUrl = ""
@@ -41,6 +47,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
         override fun onPlaybackStateChanged(playbackState: Int) {
             val player = exoPlayer
             if (playbackState == Player.STATE_IDLE && (player == null || player.mediaItemCount == 0)) {
+                sleepTimer.cancel()
                 resetMetadataToStopped()
                 PlaybackService.detachAndStopIfRunning(appContext)
                 return
@@ -111,6 +118,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
         displayName: String,
         broadcasterId: String,
         viewerCount: Long,
+        startedAt: String,
     ) {
         currentChannelLogin = channelLogin
         currentTitle = title
@@ -127,6 +135,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
                 activeBroadcasterId = broadcasterId,
                 activeTitle = title,
                 activeViewerCount = viewerCount,
+                activeStartedAt = startedAt,
                 activeQualityId = targetId,
                 availableQualities = availableQualities,
                 isAudioOnly = initialQuality?.isAudioOnly == true,
@@ -205,7 +214,16 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
         setMuted(!_state.value.isMuted)
     }
 
+    override fun setSleepTimerMinutes(minutes: Int?) {
+        sleepTimer.setMinutes(minutes)
+    }
+
+    override fun cancelSleepTimer() {
+        sleepTimer.cancel()
+    }
+
     override fun stop() {
+        sleepTimer.cancel()
         exoPlayer?.let { player ->
             player.stop()
             player.clearMediaItems()
@@ -215,6 +233,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
     }
 
     override fun release() {
+        sleepTimer.cancel()
         val player = exoPlayer
         exoPlayer = null
         if (player != null) {
@@ -238,6 +257,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
                 activeBroadcasterId = "",
                 activeTitle = "",
                 activeViewerCount = 0L,
+                activeStartedAt = "",
                 errorMessage = null,
             )
         }
@@ -260,6 +280,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
                 activeBroadcasterId = "",
                 activeTitle = "",
                 activeViewerCount = 0L,
+                activeStartedAt = "",
                 errorMessage = null,
             )
         }

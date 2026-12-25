@@ -74,6 +74,7 @@ sealed interface NitroRoute {
         val viewerCount: Long,
         val avatarUrl: String = "",
         val isPartner: Boolean = false,
+        val startedAt: String = "",
     ) : NitroRoute
 }
 
@@ -305,7 +306,20 @@ private fun TwitchNitroRoot(
                     selectedNavTab = MainNavTab.Home
                 }
                 val openChannel: (String, String, String, String, Long, String, Boolean) -> Unit = { login, displayName, broadcasterId, title, viewerCount, avatarUrl, isPartner ->
-                    val route = NitroRoute.Player(login, displayName, broadcasterId, title, viewerCount, avatarUrl, isPartner)
+                    val startedAt = (homeState.channels + homeState.browseLiveChannels + homeState.categoryStreams)
+                        .firstOrNull { it.login.equals(login, ignoreCase = true) && it.startedAt.isNotBlank() }
+                        ?.startedAt
+                        .orEmpty()
+                    val route = NitroRoute.Player(
+                        login = login,
+                        displayName = displayName,
+                        broadcasterId = broadcasterId,
+                        title = title,
+                        viewerCount = viewerCount,
+                        avatarUrl = avatarUrl,
+                        isPartner = isPartner,
+                        startedAt = startedAt,
+                    )
                     if (pushPlayerRoute(backStack, route)) {
                         lastPlayedRoute = route
                     }
@@ -369,6 +383,7 @@ private fun TwitchNitroRoot(
                                         broadcasterId = playbackState.activeBroadcasterId,
                                         title = playbackState.activeTitle,
                                         viewerCount = playbackState.activeViewerCount,
+                                        startedAt = playbackState.activeStartedAt,
                                     )
                                 }
                                 if (route != null) {
@@ -414,6 +429,7 @@ private fun TwitchNitroRoot(
                             broadcasterId = channel.broadcasterId,
                             title = channel.title,
                             viewerCount = channel.viewerCount,
+                            startedAt = channel.startedAt,
                         )
                     },
                 )
@@ -490,6 +506,7 @@ private fun TwitchNitroRoot(
                     onSelectChatFontSize = playerVm::setChatFontSize,
                     onToggleChatTimestamps = playerVm::setChatShowTimestamps,
                     onToggleChatAnimateEmotes = playerVm::setChatAnimateEmotes,
+                    onSelectSleepTimerMinutes = playerVm::setSleepTimerMinutes,
                 )
             }
         },
