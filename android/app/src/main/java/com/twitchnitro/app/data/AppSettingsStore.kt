@@ -52,6 +52,26 @@ enum class LivePreviewMode(val label: String) {
     }
 }
 
+enum class AdAudioMode(
+    val pillLabel: String,
+    val volumeFloat: Float,
+) {
+    MUTED("Mute", 0.0f),
+    DUCKED("15%", 0.15f),
+    FULL("Full", 1.0f);
+
+    fun next(): AdAudioMode = when (this) {
+        DUCKED -> MUTED
+        MUTED -> FULL
+        FULL -> DUCKED
+    }
+
+    companion object {
+        fun fromStored(raw: String?): AdAudioMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: DUCKED
+    }
+}
+
 @Immutable
 data class AppSettings(
     val amoledBlack: Boolean = false,
@@ -59,6 +79,7 @@ data class AppSettings(
     val defaultWifiQuality: DefaultQualityPref = DefaultQualityPref.AUTO,
     val defaultCellularQuality: DefaultQualityPref = DefaultQualityPref.AUTO,
     val livePreviewMode: LivePreviewMode = LivePreviewMode.WIFI_ONLY,
+    val adAudioMode: AdAudioMode = AdAudioMode.DUCKED,
 )
 
 /**
@@ -74,6 +95,7 @@ class AppSettingsStore(private val context: Context) {
             defaultWifiQuality = DefaultQualityPref.fromStored(prefs[KEY_DEFAULT_WIFI_QUALITY]),
             defaultCellularQuality = DefaultQualityPref.fromStored(prefs[KEY_DEFAULT_CELLULAR_QUALITY]),
             livePreviewMode = LivePreviewMode.fromStored(prefs[KEY_LIVE_PREVIEW_MODE]),
+            adAudioMode = AdAudioMode.fromStored(prefs[KEY_AD_AUDIO_MODE]),
         )
     }
 
@@ -109,6 +131,12 @@ class AppSettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun setAdAudioMode(mode: AdAudioMode) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_AD_AUDIO_MODE] = mode.name
+        }
+    }
+
     suspend fun replaceAll(settings: AppSettings) {
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_AMOLED_BLACK] = settings.amoledBlack
@@ -116,6 +144,7 @@ class AppSettingsStore(private val context: Context) {
             prefs[KEY_DEFAULT_WIFI_QUALITY] = settings.defaultWifiQuality.name
             prefs[KEY_DEFAULT_CELLULAR_QUALITY] = settings.defaultCellularQuality.name
             prefs[KEY_LIVE_PREVIEW_MODE] = settings.livePreviewMode.name
+            prefs[KEY_AD_AUDIO_MODE] = settings.adAudioMode.name
         }
     }
 
@@ -129,5 +158,6 @@ class AppSettingsStore(private val context: Context) {
         private val KEY_DEFAULT_WIFI_QUALITY = stringPreferencesKey("default_wifi_quality")
         private val KEY_DEFAULT_CELLULAR_QUALITY = stringPreferencesKey("default_cellular_quality")
         private val KEY_LIVE_PREVIEW_MODE = stringPreferencesKey("live_preview_mode")
+        private val KEY_AD_AUDIO_MODE = stringPreferencesKey("ad_audio_mode")
     }
 }

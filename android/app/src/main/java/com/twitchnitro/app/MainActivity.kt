@@ -2,8 +2,11 @@ package com.twitchnitro.app
 
 import android.Manifest
 import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -81,6 +84,7 @@ import com.twitchnitro.app.player.FeedPreviewController
 import com.twitchnitro.app.player.PlaybackContentKind
 import com.twitchnitro.app.player.PlaybackService
 import com.twitchnitro.app.player.PlayerEngineRegistry
+import com.twitchnitro.app.player.TwitchAdBreak
 import com.twitchnitro.app.player.VideoPlayerEngine
 import com.twitchnitro.app.player.shouldAllowAutoplayPreview
 import com.twitchnitro.app.player.shouldAllowLongPressPreview
@@ -166,6 +170,7 @@ class MainActivity : ComponentActivity() {
     private var pendingDeepLinkLogin by mutableStateOf<String?>(null)
     private var mediaControllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
     private var notificationPermissionPrompted = false
+    private var debugAdReceiver: BroadcastReceiver? = null
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
@@ -184,6 +189,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         handleIncomingIntent(intent)
+        registerDebugAdReceiverIfDebug()
         StartupProfiler.mark("MainActivity.onCreate pre-setContent")
 
         setContent {
@@ -345,6 +351,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        unregisterDebugAdReceiverIfDebug()
         feedPreviewController.release()
         releaseBackgroundPlaybackSession()
         if (isFinishing) {
@@ -357,8 +364,54 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    private fun registerDebugAdReceiverIfDebug() {
+        if (!BuildConfig.DEBUG || debugAdReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != ACTION_DEBUG_SIMULATE_AD) return
+                val clear = intent.getBooleanExtra("clear", false)
+                if (clear) {
+                    playerEngine.clearSimulatedDebugAdBreak()
+                    return
+                }
+                val pos = intent.getIntExtra("pos", 1).takeIf { it > 0 }
+                val total = intent.getIntExtra("total", 1).takeIf { it > 0 }
+                val durationSec = intent.getIntExtra("durationSec", 15).coerceAtLeast(5)
+                val nowMs = System.currentTimeMillis()
+                playerEngine.simulateDebugAdBreak(
+                    TwitchAdBreak(
+                        id = "debug-ad-$nowMs",
+                        startEpochMs = nowMs,
+                        durationSec = durationSec.toDouble(),
+                        podPosition = pos,
+                        podLength = total,
+                        rollType = "PREROLL",
+                    ),
+                )
+            }
+        }
+        ContextCompat.registerReceiver(
+            this,
+            receiver,
+            IntentFilter(ACTION_DEBUG_SIMULATE_AD),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
+        debugAdReceiver = receiver
+    }
+
+    private fun unregisterDebugAdReceiverIfDebug() {
+        val receiver = debugAdReceiver ?: return
+        debugAdReceiver = null
+        try {
+            unregisterReceiver(receiver)
+        } catch (_: IllegalArgumentException) {
+            // Receiver already unregistered.
+        }
+    }
+
     companion object {
         private const val SPLASH_MAX_HOLD_MS = 300L
+        private const val ACTION_DEBUG_SIMULATE_AD = "com.twitchnitro.app.DEBUG_SIMULATE_AD"
     }
 }
 
@@ -1124,6 +1177,11 @@ private fun TwitchNitroRoot(
                         !isInPipMode &&
                         isPlayerExpandedOrDragging,
                 )
+                playerVm.setAdOverlayExpanded(
+                    channel.contentKind == PlaybackContentKind.Live &&
+                        isAppForeground &&
+                        (isPlayerExpandedOrDragging || isInPipMode),
+                )
             }
 
             // Safely recover errored player/chat on offline -> online transition without touching healthy streams.
@@ -1254,6 +1312,9 @@ private fun TwitchNitroRoot(
                 onToggleChatTimestamps = playerVm::setChatShowTimestamps,
                 onToggleChatAnimateEmotes = playerVm::setChatAnimateEmotes,
                 onSelectSleepTimerMinutes = playerVm::setSleepTimerMinutes,
+                onPetAdCat = playerVm::incrementAdPetCount,
+                onCycleAdAudioMode = playerVm::cycleAdAudioMode,
+                onDismissAdOverlay = playerVm::dismissAdOverlay,
             )
         } else {
             DisposableEffect(Unit) {

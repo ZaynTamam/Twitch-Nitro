@@ -28,23 +28,34 @@ pub struct TwitchGqlStreamResolver {
     http: reqwest::Client,
     client_id: String,
     player_type: &'static str,
+    platform: &'static str,
 }
 
 impl TwitchGqlStreamResolver {
     pub fn new(http: reqwest::Client) -> Self {
-        Self {
-            http,
-            client_id: TWITCH_WEB_CLIENT_ID.to_string(),
-            player_type: "site",
-        }
+        Self::with_client_profile(http, "site", "web")
     }
 
     pub fn with_player_type(http: reqwest::Client, player_type: &'static str) -> Self {
+        Self::with_client_profile(http, player_type, "web")
+    }
+
+    pub fn with_client_profile(
+        http: reqwest::Client,
+        player_type: &'static str,
+        platform: &'static str,
+    ) -> Self {
         Self {
             http,
             client_id: TWITCH_WEB_CLIENT_ID.to_string(),
             player_type,
+            platform,
         }
+    }
+
+    /// Dedicated unauthenticated profile for inline feed previews (`autoplay` on `android`).
+    pub fn for_preview(http: reqwest::Client) -> Self {
+        Self::with_client_profile(http, "autoplay", "android")
     }
 
     /// Builds an unauthenticated GQL PlaybackAccessToken request.
@@ -52,11 +63,11 @@ impl TwitchGqlStreamResolver {
     /// rejects any OAuth token that does not match `TWITCH_WEB_CLIENT_ID` with HTTP 401.
     fn build_playback_token_request(&self, login: &str) -> reqwest::RequestBuilder {
         let gql = r#"
-            query PlaybackAccessToken($login: String!, $playerType: String!) {
+            query PlaybackAccessToken($login: String!, $playerType: String!, $platform: String!) {
                 streamPlaybackAccessToken(
                     channelName: $login,
                     params: {
-                        platform: "web",
+                        platform: $platform,
                         playerBackend: "mediaplayer",
                         playerType: $playerType
                     }
@@ -74,7 +85,8 @@ impl TwitchGqlStreamResolver {
                 "query": gql,
                 "variables": {
                     "login": login,
-                    "playerType": self.player_type
+                    "playerType": self.player_type,
+                    "platform": self.platform
                 }
             }))
     }
@@ -82,10 +94,10 @@ impl TwitchGqlStreamResolver {
 
 impl StreamResolver for TwitchGqlStreamResolver {
     fn name(&self) -> &'static str {
-        if self.player_type == "embed" {
-            "twitch-gql-embed"
-        } else {
-            "twitch-gql-site"
+        match self.player_type {
+            "autoplay" => "twitch-gql-autoplay",
+            "embed" => "twitch-gql-embed",
+            _ => "twitch-gql-site",
         }
     }
 
@@ -176,6 +188,28 @@ impl StreamResolver for TwitchGqlStreamResolver {
                 resolver_name: self.name().to_string(),
             })
         })
+    }
+}
+
+/// Resolves a preview HLS stream using `playerType: "autoplay"` and `platform: "android"`,
+/// falling back cleanly to the standard live resolver if Twitch rejects the preview profile.
+pub async fn resolve_preview_stream(
+    http: &reqwest::Client,
+    fallback: &dyn StreamResolver,
+    channel_login: &str,
+) -> Result<ResolvedStream, CoreError> {
+    let preview_resolver = TwitchGqlStreamResolver::for_preview(http.clone());
+    match preview_resolver.resolve_live_stream(channel_login, None).await {
+        Ok(stream) => Ok(stream),
+        Err(CoreError::ChannelOffline(ch)) => Err(CoreError::ChannelOffline(ch)),
+        Err(err) => {
+            tracing::warn!(
+                resolver = preview_resolver.name(),
+                error = %err,
+                "preview stream resolver failed; falling back to standard resolver"
+            );
+            fallback.resolve_live_stream(channel_login, None).await
+        }
     }
 }
 
@@ -742,6 +776,43 @@ https://video-weaver.example/v1/playlist/audio.m3u8
         assert_eq!(
             req.headers().get("Client-Id").and_then(|v| v.to_str().ok()),
             Some(TWITCH_WEB_CLIENT_ID)
+        );
+    }
+
+    #[test]
+    fn gql_preview_request_uses_autoplay_android_without_authorization() {
+        let http = crate::http::build_http_client().expect("http client");
+        let resolver = TwitchGqlStreamResolver::for_preview(http);
+        let req = resolver
+            .build_playback_token_request("shroud")
+            .build()
+            .expect("valid preview request");
+        assert!(req.headers().get("Authorization").is_none());
+        assert_eq!(
+            req.headers().get("Client-Id").and_then(|v| v.to_str().ok()),
+            Some(TWITCH_WEB_CLIENT_ID)
+        );
+        let body_bytes = req
+            .body()
+            .and_then(|b| b.as_bytes())
+            .expect("json request body");
+        let parsed: serde_json::Value =
+            serde_json::from_slice(body_bytes).expect("valid json payload");
+        assert_eq!(
+            parsed.pointer("/variables/login").and_then(|v| v.as_str()),
+            Some("shroud")
+        );
+        assert_eq!(
+            parsed
+                .pointer("/variables/playerType")
+                .and_then(|v| v.as_str()),
+            Some("autoplay")
+        );
+        assert_eq!(
+            parsed
+                .pointer("/variables/platform")
+                .and_then(|v| v.as_str()),
+            Some("android")
         );
     }
 

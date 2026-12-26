@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.twitchnitro.app.data.AdAudioMode
 import com.twitchnitro.app.data.ChatFontSizePreset
 import com.twitchnitro.app.data.ChatSettings
 import com.twitchnitro.app.data.NitroRepository
@@ -12,6 +13,7 @@ import com.twitchnitro.app.data.toUserFriendlyMessage
 import com.twitchnitro.app.player.PlaybackContentKind
 import com.twitchnitro.app.player.PlayerPlaybackState
 import com.twitchnitro.app.player.QualityOption
+import com.twitchnitro.app.player.TwitchAdBreak
 import com.twitchnitro.app.player.VideoPlayerEngine
 import com.twitchnitro.app.player.selectDefaultQuality
 import java.time.Instant
@@ -21,6 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,6 +96,12 @@ data class PlayerScreenUiState(
     val playback: PlayerPlaybackState = PlayerPlaybackState(),
     val sleepTimerDeadlineMs: Long? = null,
     val sleepTimerPresetMinutes: Int? = null,
+    val activeAdBreak: TwitchAdBreak? = null,
+    val adRemainingMs: Long = 0L,
+    val adProgress: Float = 0f,
+    val adAudioMode: AdAudioMode = AdAudioMode.DUCKED,
+    val isAdOverlayDismissed: Boolean = false,
+    val adPetCount: Int = 0,
     val chatState: FfiChatConnectionState = FfiChatConnectionState.CONNECTING,
     val roomState: ChatRoomStateUi = ChatRoomStateUi(),
     val chatSettings: ChatSettings = ChatSettings(),
@@ -155,6 +164,8 @@ class PlayerViewModel(
             playback = initialPlayback,
             sleepTimerDeadlineMs = playerEngine.sleepTimerDeadlineMs.value,
             sleepTimerPresetMinutes = playerEngine.sleepTimerPresetMinutes.value,
+            activeAdBreak = if (contentKind == PlaybackContentKind.Live && attachedOnInit) initialPlayback.activeAdBreak else null,
+            adAudioMode = repo.appSettings.value.adAudioMode,
             chatSettings = repo.chatSettings.value,
             canSendChat = repo.credentials.value != null,
             chatState = if (contentKind == PlaybackContentKind.Live) {
@@ -171,13 +182,25 @@ class PlayerViewModel(
     private var chatSession: FfiChatSession? = null
     private var chatJob: Job? = null
     private var resolveJob: Job? = null
+    private var adTickerJob: Job? = null
+    private var isAdOverlayVisible: Boolean = true
     private var resolveSeq: Long = 0L
     private var isChatActive: Boolean = false
     private var lastAuthToken: String? = repo.credentials.value?.accessToken
 
     init {
+        playerEngine.setAdAudioMode(repo.appSettings.value.adAudioMode)
+        viewModelScope.launch {
+            repo.appSettings.collect { settings ->
+                playerEngine.setAdAudioMode(settings.adAudioMode)
+                _uiState.update { state ->
+                    if (state.adAudioMode == settings.adAudioMode) state else state.copy(adAudioMode = settings.adAudioMode)
+                }
+            }
+        }
         viewModelScope.launch {
             playerEngine.state.collect { playback ->
+                var hasActiveLiveAd = false
                 _uiState.update { state ->
                     val matchesSession = playback.contentKind == contentKind && when (contentKind) {
                         PlaybackContentKind.Live ->
@@ -190,11 +213,37 @@ class PlayerViewModel(
                     } else {
                         state.qualities
                     }
+                    val nextAd = if (contentKind == PlaybackContentKind.Live && matchesSession) {
+                        playback.activeAdBreak
+                    } else {
+                        null
+                    }
+                    hasActiveLiveAd = nextAd != null
+                    val epochNow = playback.adPlaybackEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    val nextRemaining = nextAd?.remainingMsAt(epochNow) ?: 0L
+                    val nextProgress = nextAd?.progressAt(epochNow) ?: 0f
+                    val nextDismissed = when {
+                        nextAd == null -> false
+                        state.activeAdBreak?.id != nextAd.id -> false
+                        else -> state.isAdOverlayDismissed
+                    }
+                    val nextPetCount = when {
+                        nextAd == null -> 0
+                        state.activeAdBreak?.id != nextAd.id -> 0
+                        else -> state.adPetCount
+                    }
                     state.copy(
                         playback = playback,
                         qualities = syncedQualities,
+                        activeAdBreak = nextAd,
+                        adRemainingMs = nextRemaining,
+                        adProgress = nextProgress,
+                        adAudioMode = playback.adAudioMode,
+                        isAdOverlayDismissed = nextDismissed,
+                        adPetCount = nextPetCount,
                     )
                 }
+                syncAdTicker(hasActiveLiveAd)
             }
         }
         viewModelScope.launch {
@@ -651,6 +700,61 @@ class PlayerViewModel(
         playerEngine.setSleepTimerMinutes(minutes)
     }
 
+    fun setAdOverlayExpanded(expanded: Boolean) {
+        if (isAdOverlayVisible == expanded) return
+        isAdOverlayVisible = expanded
+        syncAdTicker(_uiState.value.activeAdBreak != null && contentKind == PlaybackContentKind.Live)
+    }
+
+    fun cycleAdAudioMode() {
+        val next = _uiState.value.adAudioMode.next()
+        playerEngine.setAdAudioMode(next)
+        _uiState.update { it.copy(adAudioMode = next) }
+        viewModelScope.launch {
+            suspendRunCatching { repo.setAdAudioMode(next) }
+        }
+    }
+
+    fun dismissAdOverlay() {
+        if (_uiState.value.activeAdBreak == null) return
+        _uiState.update { it.copy(isAdOverlayDismissed = true) }
+    }
+
+    fun incrementAdPetCount() {
+        if (_uiState.value.activeAdBreak == null) return
+        _uiState.update { it.copy(adPetCount = it.adPetCount + 1) }
+    }
+
+    private fun syncAdTicker(hasActiveLiveAd: Boolean) {
+        val shouldTick = contentKind == PlaybackContentKind.Live && hasActiveLiveAd && isAdOverlayVisible
+        if (!shouldTick) {
+            adTickerJob?.cancel()
+            adTickerJob = null
+            return
+        }
+        if (adTickerJob?.isActive == true) return
+        adTickerJob = viewModelScope.launch {
+            while (isActive) {
+                playerEngine.refreshActiveAdState()
+                val currentAd = _uiState.value.activeAdBreak
+                if (currentAd == null) break
+                val epochNow = playerEngine.state.value.adPlaybackEpochMs.takeIf { it > 0L }
+                    ?: System.currentTimeMillis()
+                val rem = currentAd.remainingMsAt(epochNow)
+                val prog = currentAd.progressAt(epochNow)
+                _uiState.update { state ->
+                    if (state.adRemainingMs == rem && kotlin.math.abs(state.adProgress - prog) < 0.002f) {
+                        state
+                    } else {
+                        state.copy(adRemainingMs = rem, adProgress = prog)
+                    }
+                }
+                delay(500L)
+            }
+            adTickerJob = null
+        }
+    }
+
     fun toggleSideChat() {
         _uiState.update { it.copy(showSideChatInLandscape = !it.showSideChatInLandscape) }
     }
@@ -695,6 +799,8 @@ class PlayerViewModel(
     }
 
     override fun onCleared() {
+        adTickerJob?.cancel()
+        adTickerJob = null
         resolveJob?.cancel()
         resolveJob = null
         isChatActive = false
