@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -41,7 +42,6 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.rounded.Close
@@ -97,6 +97,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.twitchnitro.app.data.DirectorySortUi
+import com.twitchnitro.app.data.FollowedCategory
+import com.twitchnitro.app.data.hasActiveDirectoryFilter
 import com.twitchnitro.app.data.normalizeDirectJumpLogin
 import com.twitchnitro.app.player.FeedPreviewController
 import com.twitchnitro.app.player.FeedPreviewState
@@ -132,11 +135,13 @@ fun BrowseScreen(
     bottomContentPadding: Dp = 96.dp,
     onFeedScrollDelta: (scrollDownDeltaPx: Float, isAtTop: Boolean) -> Unit = { _, _ -> },
     onSelectBrowseTab: (BrowseTab) -> Unit,
-    onSelectBrowseLanguage: (BrowseLanguage) -> Unit,
+    onSelectLiveSortOrder: (DirectorySortUi) -> Unit = {},
+    onApplyLiveFilters: (languageCode: String?, tag: String?) -> Unit = { _, _ -> },
+    onClearLiveLanguageFilter: () -> Unit = {},
+    onClearLiveTagFilter: () -> Unit = {},
+    onResetLiveFilters: () -> Unit = {},
     onRefreshCategories: () -> Unit,
     onOpenCategory: (String) -> Unit,
-    onRefreshCategoryStreams: () -> Unit,
-    onClearCategory: () -> Unit,
     onEnterSearchMode: () -> Unit = {},
     onExitSearchMode: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
@@ -160,11 +165,19 @@ fun BrowseScreen(
     val latestOnSearchQueryChange by rememberUpdatedState(onSearchQueryChange)
     val isSearchActive = state.isSearchActive
     val hasSearchQuery = state.searchQuery.isNotEmpty()
-    val hasSelectedCategory = state.selectedBrowseCategory != null && !isSearchActive
     val isSignedOut = state.credentials == null
     val categoriesGridState = rememberLazyGridState()
-    val categoryStreamsListState = rememberLazyListState()
     val browseLiveListState = rememberLazyListState()
+    var showLiveFilterSheet by remember { mutableStateOf(false) }
+    var hadFollowedCategories by remember { mutableStateOf(state.followedCategories.isNotEmpty()) }
+
+    LaunchedEffect(state.followedCategories.isNotEmpty()) {
+        val hasNow = state.followedCategories.isNotEmpty()
+        if (hasNow && !hadFollowedCategories && categoriesGridState.firstVisibleItemIndex <= 1) {
+            categoriesGridState.scrollToItem(0)
+        }
+        hadFollowedCategories = hasNow
+    }
 
     val dismissKeyboard: () -> Unit = remember(keyboardController, focusManager) {
         {
@@ -201,18 +214,13 @@ fun BrowseScreen(
     val latestOnFeedScroll by rememberUpdatedState(onFeedScrollDelta)
     val isBrowseAtTop by remember(
         isSearchActive,
-        hasSelectedCategory,
         state.activeBrowseTab,
         categoriesGridState,
-        categoryStreamsListState,
         browseLiveListState,
     ) {
         derivedStateOf {
             when {
                 isSearchActive -> true
-                hasSelectedCategory ->
-                    categoryStreamsListState.firstVisibleItemIndex == 0 &&
-                        categoryStreamsListState.firstVisibleItemScrollOffset == 0
                 state.activeBrowseTab == BrowseTab.Categories ->
                     categoriesGridState.firstVisibleItemIndex == 0 &&
                         categoriesGridState.firstVisibleItemScrollOffset == 0
@@ -257,29 +265,21 @@ fun BrowseScreen(
         }
     }
 
-    val isCategoryDetailFeed = hasSelectedCategory && state.categoryStreams.isNotEmpty()
     val isLiveChannelsFeed = !isSearchActive &&
-        !hasSelectedCategory &&
         state.activeBrowseTab == BrowseTab.LiveChannels &&
         state.browseLiveChannels.isNotEmpty()
 
     ObserveFeedAutoplayPreview(
-        listState = if (isCategoryDetailFeed) categoryStreamsListState else browseLiveListState,
-        enabled = autoplayPreviewEnabled && (isCategoryDetailFeed || isLiveChannelsFeed),
+        listState = browseLiveListState,
+        enabled = autoplayPreviewEnabled && isLiveChannelsFeed,
         previewController = previewController,
         listKey = Triple(
-            state.selectedBrowseCategory,
             state.activeBrowseTab,
-            state.selectedBrowseLanguage,
+            state.liveSortOrder,
+            state.selectedLiveLanguage to state.selectedLiveTag,
         ),
     )
 
-    // Priority order (innermost/last-composed runs first):
-    // 1. Category drill-down -> closes category filter back to Categories grid
-    // 2. Active search mode -> closes search cleanly back to Browse
-    BackHandler(enabled = hasSelectedCategory) {
-        onClearCategory()
-    }
     BackHandler(enabled = isSearchActive) {
         dismissKeyboard()
         onExitSearchMode()
@@ -516,140 +516,16 @@ fun BrowseScreen(
                 }
             }
 
-            hasSelectedCategory -> {
-                val categoryName = state.selectedBrowseCategory.orEmpty()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 4.dp, end = 8.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onClearCategory) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back to categories",
-                            tint = NitroColors.TextPrimary,
-                        )
-                    }
-                    Text(
-                        text = categoryName,
-                        color = NitroColors.TextPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = onClearCategory) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close category filter",
-                            tint = NitroColors.TextSecondary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-                BrowseLanguageFilterRow(
-                    selected = state.selectedBrowseLanguage,
-                    onSelect = onSelectBrowseLanguage,
-                )
-                HorizontalDivider(thickness = 0.5.dp, color = NitroColors.SurfaceElevated)
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .nestedScroll(chromeScrollConnection),
-                ) {
-                    PullToRefreshBox(
-                        isRefreshing = state.isRefreshingCategoryStreams,
-                        onRefresh = onRefreshCategoryStreams,
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        when {
-                            state.isLoadingCategoryStreams && state.categoryStreams.isEmpty() -> {
-                                StreamFeedSkeletonList(bottomContentPadding = bottomContentPadding)
-                            }
-
-                            state.categoryStreams.isEmpty() -> {
-                                BrowseEmptyState(
-                                    message = state.categoryStreamsError ?: if (state.selectedBrowseLanguage != BrowseLanguage.All) {
-                                        "No ${state.selectedBrowseLanguage.label} live channels in $categoryName."
-                                    } else {
-                                        "No live channels in $categoryName."
-                                    },
-                                    onRetry = onRefreshCategoryStreams,
-                                )
-                            }
-
-                            else -> {
-                                LazyColumn(
-                                    state = categoryStreamsListState,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding),
-                                ) {
-                                    itemsIndexed(
-                                        items = state.categoryStreams,
-                                        key = { _, item -> item.login },
-                                    ) { index, channel ->
-                                        val isFollowedLocally = channel.login.lowercase() in state.localFavoriteLogins
-                                        TwitchStreamCard(
-                                            channel = channel,
-                                            previewController = previewController,
-                                            previewState = previewState,
-                                            longPressPeekEnabled = longPressPreviewEnabled,
-                                            isFollowing = isFollowedLocally,
-                                            onToggleFollow = if (isSignedOut) {
-                                                {
-                                                    onToggleFollow(
-                                                        channel.login,
-                                                        channel.displayName,
-                                                        channel.avatarUrl,
-                                                        channel.isPartner,
-                                                    )
-                                                }
-                                            } else {
-                                                null
-                                            },
-                                            onClick = {
-                                                onOpenChannel(
-                                                    channel.login,
-                                                    channel.displayName,
-                                                    channel.broadcasterId,
-                                                    channel.title,
-                                                    channel.viewerCount,
-                                                    channel.avatarUrl,
-                                                    channel.isPartner,
-                                                )
-                                            },
-                                            onOpenChannelProfile = { onOpenChannelProfile(channel.login) },
-                                        )
-                                        if (index < state.categoryStreams.lastIndex) {
-                                            TwitchStreamCardSeparator()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    ScrollEdgeFadeOverlay(
-                        edge = ScrollEdge.Top,
-                        height = 16.dp,
-                        modifier = Modifier.align(Alignment.TopCenter),
-                    )
-                    ScrollEdgeFadeOverlay(
-                        edge = ScrollEdge.Bottom,
-                        height = 104.dp,
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
-                }
-            }
-
             else -> {
-                // Left-aligned Browse Tabs with smooth spatial-spring sliding indicator
+                // Left-aligned Browse Tabs with smooth spatial-spring sliding indicator + right Sort/Filter button
                 TwitchBrowseTabsBar(
                     activeTab = state.activeBrowseTab,
+                    sortOrder = state.liveSortOrder,
+                    selectedLanguage = state.selectedLiveLanguage,
+                    selectedTag = state.selectedLiveTag,
                     onSelectTab = onSelectBrowseTab,
+                    onSelectSortOrder = onSelectLiveSortOrder,
+                    onOpenFilters = { showLiveFilterSheet = true },
                 )
 
                 Box(
@@ -685,12 +561,23 @@ fun BrowseScreen(
                                             contentPadding = PaddingValues(
                                                 start = 16.dp,
                                                 end = 16.dp,
-                                                top = 14.dp,
+                                                top = 12.dp,
                                                 bottom = bottomContentPadding,
                                             ),
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             verticalArrangement = Arrangement.spacedBy(18.dp),
                                         ) {
+                                            if (state.followedCategories.isNotEmpty()) {
+                                                item(
+                                                    key = "__followed_categories_shelf__",
+                                                    span = { GridItemSpan(maxLineSpan) },
+                                                ) {
+                                                    FollowedCategoriesShelf(
+                                                        categories = state.followedCategories,
+                                                        onOpenCategory = onOpenCategory,
+                                                    )
+                                                }
+                                            }
                                             items(
                                                 items = state.categories,
                                                 key = { it.id.ifBlank { it.name } },
@@ -717,11 +604,22 @@ fun BrowseScreen(
                         }
 
                         BrowseTab.LiveChannels -> {
+                            val hasLiveFilter = hasActiveDirectoryFilter(
+                                sort = state.liveSortOrder,
+                                languageCode = state.selectedLiveLanguage,
+                                tag = state.selectedLiveTag,
+                            )
                             Column(modifier = Modifier.fillMaxSize()) {
-                                BrowseLanguageFilterRow(
-                                    selected = state.selectedBrowseLanguage,
-                                    onSelect = onSelectBrowseLanguage,
-                                )
+                                if (hasLiveFilter) {
+                                    ActiveDirectoryFilterStrip(
+                                        sortOrder = state.liveSortOrder,
+                                        selectedLanguage = state.selectedLiveLanguage,
+                                        selectedTag = state.selectedLiveTag,
+                                        onClearSort = { onSelectLiveSortOrder(DirectorySortUi.Recommended) },
+                                        onClearLanguage = onClearLiveLanguageFilter,
+                                        onClearTag = onClearLiveTagFilter,
+                                    )
+                                }
                                 HorizontalDivider(thickness = 0.5.dp, color = NitroColors.SurfaceElevated)
                                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                     PullToRefreshBox(
@@ -736,12 +634,21 @@ fun BrowseScreen(
 
                                             state.browseLiveChannels.isEmpty() -> {
                                                 BrowseEmptyState(
-                                                    message = state.browseLiveError ?: if (state.selectedBrowseLanguage != BrowseLanguage.All) {
-                                                        "No ${state.selectedBrowseLanguage.label} live channels available."
+                                                    message = state.browseLiveError ?: if (hasLiveFilter) {
+                                                        "No live channels match your active filters."
                                                     } else {
                                                         "No live channels available."
                                                     },
-                                                    onRetry = onRefreshLiveChannels,
+                                                    actionLabel = if (hasLiveFilter && state.browseLiveError == null) {
+                                                        "Reset filters"
+                                                    } else {
+                                                        "Retry"
+                                                    },
+                                                    onRetry = if (hasLiveFilter && state.browseLiveError == null) {
+                                                        onResetLiveFilters
+                                                    } else {
+                                                        onRefreshLiveChannels
+                                                    },
                                                 )
                                             }
 
@@ -756,8 +663,9 @@ fun BrowseScreen(
                                                         key = { _, item -> item.login },
                                                     ) { index, channel ->
                                                         val isFollowedLocally = channel.login.lowercase() in state.localFavoriteLogins
-                                                        TwitchStreamCard(
+                                                        BrowseDirectoryStreamCard(
                                                             channel = channel,
+                                                            showCategoryPill = true,
                                                             previewController = previewController,
                                                             previewState = previewState,
                                                             longPressPeekEnabled = longPressPreviewEnabled,
@@ -813,12 +721,100 @@ fun BrowseScreen(
             }
         }
     }
+
+    if (showLiveFilterSheet) {
+        DirectoryFilterBottomSheet(
+            selectedLanguage = state.selectedLiveLanguage,
+            selectedTag = state.selectedLiveTag,
+            onDismiss = { showLiveFilterSheet = false },
+            onApply = { lang, tag ->
+                showLiveFilterSheet = false
+                onApplyLiveFilters(lang, tag)
+            },
+            onReset = {
+                showLiveFilterSheet = false
+                onResetLiveFilters()
+            },
+        )
+    }
+}
+
+@Composable
+private fun FollowedCategoriesShelf(
+    categories: List<FollowedCategory>,
+    onOpenCategory: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp),
+    ) {
+        Text(
+            text = "Following",
+            color = NitroColors.TextPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            items(
+                items = categories,
+                key = { "followed_cat_${it.name.lowercase()}" },
+            ) { cat ->
+                val interaction = remember { MutableInteractionSource() }
+                Column(
+                    modifier = Modifier
+                        .width(86.dp)
+                        .pressScale(interaction)
+                        .clickable(interactionSource = interaction, indication = null) {
+                            onOpenCategory(cat.name)
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(3f / 4f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(NitroColors.Surface),
+                    ) {
+                        if (cat.boxArtUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = cat.boxArtUrl,
+                                contentDescription = "${cat.displayName} box art",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Text(
+                        text = cat.displayName.ifBlank { cat.name },
+                        color = NitroColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(thickness = 0.5.dp, color = NitroColors.Hairline)
+    }
 }
 
 @Composable
 private fun TwitchBrowseTabsBar(
     activeTab: BrowseTab,
+    sortOrder: DirectorySortUi,
+    selectedLanguage: String?,
+    selectedTag: String?,
     onSelectTab: (BrowseTab) -> Unit,
+    onSelectSortOrder: (DirectorySortUi) -> Unit,
+    onOpenFilters: () -> Unit,
 ) {
     val reduceMotion = NitroMotion.rememberReduceMotionEnabled()
     val density = LocalDensity.current
@@ -840,45 +836,57 @@ private fun TwitchBrowseTabsBar(
         label = "browseTabIndicatorW",
     )
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+            .padding(start = 16.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            BrowseUnderlineTab(
-                label = "Categories",
-                selected = activeTab == BrowseTab.Categories,
-                onClick = { onSelectTab(BrowseTab.Categories) },
-                modifier = Modifier.onGloballyPositioned { coords ->
-                    catX = coords.positionInParent().x
-                    catWidth = coords.size.width.toFloat()
-                },
-            )
-            BrowseUnderlineTab(
-                label = "Live Channels",
-                selected = activeTab == BrowseTab.LiveChannels,
-                onClick = { onSelectTab(BrowseTab.LiveChannels) },
-                modifier = Modifier.onGloballyPositioned { coords ->
-                    liveX = coords.positionInParent().x
-                    liveWidth = coords.size.width.toFloat()
-                },
-            )
-        }
-        Box(modifier = Modifier.fillMaxWidth().height(2.5.dp)) {
-            if (animatedWidth > 0f) {
-                Box(
-                    modifier = Modifier
-                        .width(with(density) { animatedWidth.toDp() })
-                        .height(2.5.dp)
-                        .graphicsLayer { translationX = animatedX }
-                        .clip(RoundedCornerShape(1.5.dp))
-                        .background(NitroColors.TwitchPurpleUnderline),
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                BrowseUnderlineTab(
+                    label = "Categories",
+                    selected = activeTab == BrowseTab.Categories,
+                    onClick = { onSelectTab(BrowseTab.Categories) },
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        catX = coords.positionInParent().x
+                        catWidth = coords.size.width.toFloat()
+                    },
+                )
+                BrowseUnderlineTab(
+                    label = "Live Channels",
+                    selected = activeTab == BrowseTab.LiveChannels,
+                    onClick = { onSelectTab(BrowseTab.LiveChannels) },
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        liveX = coords.positionInParent().x
+                        liveWidth = coords.size.width.toFloat()
+                    },
                 )
             }
+            Box(modifier = Modifier.fillMaxWidth().height(2.5.dp)) {
+                if (animatedWidth > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .width(with(density) { animatedWidth.toDp() })
+                            .height(2.5.dp)
+                            .graphicsLayer { translationX = animatedX }
+                            .clip(RoundedCornerShape(1.5.dp))
+                            .background(NitroColors.TwitchPurpleUnderline),
+                    )
+                }
+            }
+        }
+        if (activeTab == BrowseTab.LiveChannels) {
+            DirectorySortFilterButton(
+                sortOrder = sortOrder,
+                selectedLanguage = selectedLanguage,
+                selectedTag = selectedTag,
+                onSelectSortOrder = onSelectSortOrder,
+                onOpenFilters = onOpenFilters,
+            )
         }
     }
 }
@@ -989,47 +997,9 @@ private fun TwitchCategoryGridCard(
 }
 
 @Composable
-private fun BrowseLanguageFilterRow(
-    selected: BrowseLanguage,
-    onSelect: (BrowseLanguage) -> Unit,
-) {
-    LazyRow(
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        items(items = BrowseLanguage.entries, key = { it.name }) { lang ->
-            val isSelected = lang == selected
-            val interaction = remember { MutableInteractionSource() }
-            Box(
-                modifier = Modifier
-                    .pressScale(interaction)
-                    .height(32.dp)
-                    .clip(CircleShape)
-                    .background(if (isSelected) Color.White else NitroColors.ChipSurface)
-                    .clickable(interactionSource = interaction, indication = null) {
-                        onSelect(lang)
-                    }
-                    .padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = lang.label,
-                    color = if (isSelected) NitroColors.Background else NitroColors.TextPrimary,
-                    fontSize = 13.5.sp,
-                    lineHeight = 16.sp,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun BrowseEmptyState(
     message: String,
+    actionLabel: String = "Retry",
     onRetry: () -> Unit,
 ) {
     Column(
@@ -1059,7 +1029,7 @@ private fun BrowseEmptyState(
                 modifier = Modifier.size(16.dp),
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Retry")
+            Text(actionLabel)
         }
     }
 }

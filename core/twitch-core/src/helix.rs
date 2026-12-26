@@ -1,9 +1,11 @@
 use crate::config::{TWITCH_GQL_URL as GQL_URL, TWITCH_HELIX_BASE as HELIX_BASE, TWITCH_WEB_CLIENT_ID};
+use crate::deserialize_null_default;
 use crate::error::CoreError;
 use crate::models::{
-    AuthUser, CategoryInfo, ChannelClip, ChannelPanel, ChannelProfile, ChannelScheduleSegment,
-    ChannelSearchItem, ChannelVideo, ClipPeriod, LiveChannel, SearchSuggestionItem,
-    SearchSuggestionKind, SearchSuggestions,
+    AuthUser, CategoryClip, CategoryDetail, CategoryInfo, CategoryVideo, ChannelClip, ChannelPanel,
+    ChannelProfile, ChannelScheduleSegment, ChannelSearchItem, ChannelVideo, ClipPeriod,
+    DirectoryStreamItem, LiveChannel, SearchSuggestionItem, SearchSuggestionKind,
+    SearchSuggestions, StreamSortOrder,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -2520,6 +2522,827 @@ pub async fn get_channel_schedule(
     parse_channel_schedule_payload(&body, max_items)
 }
 
+// --- Phase E3: Filtered directory streams & full Category Detail (public GQL) ---
+
+#[derive(Deserialize)]
+struct GqlFilteredStreamsResponse {
+    data: Option<GqlFilteredStreamsData>,
+}
+
+#[derive(Deserialize)]
+struct GqlFilteredStreamsData {
+    streams: Option<GqlFilteredStreamConnection>,
+    game: Option<GqlFilteredGameStreamsNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlFilteredGameStreamsNode {
+    #[serde(rename = "displayName", default, deserialize_with = "deserialize_null_default")]
+    display_name: String,
+    streams: Option<GqlFilteredStreamConnection>,
+}
+
+#[derive(Deserialize)]
+struct GqlFilteredStreamConnection {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    edges: Vec<GqlFilteredStreamEdge>,
+}
+
+#[derive(Deserialize)]
+struct GqlFilteredStreamEdge {
+    node: Option<GqlFilteredStreamNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlFilteredStreamNode {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    title: String,
+    #[serde(rename = "viewersCount", default, deserialize_with = "deserialize_null_default")]
+    viewers_count: u64,
+    #[serde(rename = "createdAt", default, deserialize_with = "deserialize_null_default")]
+    created_at: String,
+    #[serde(rename = "previewImageURL", default, deserialize_with = "deserialize_null_default")]
+    preview_image_url: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    language: String,
+    game: Option<GqlStreamGame>,
+    broadcaster: Option<GqlFilteredBroadcaster>,
+}
+
+#[derive(Deserialize)]
+struct GqlFilteredBroadcaster {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    login: String,
+    #[serde(rename = "displayName", default, deserialize_with = "deserialize_null_default")]
+    display_name: String,
+    #[serde(rename = "profileImageURL", default, deserialize_with = "deserialize_null_default")]
+    profile_image_url: String,
+    roles: Option<GqlBroadcasterRoles>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryDetailResponse {
+    data: Option<GqlCategoryDetailData>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryDetailData {
+    game: Option<GqlCategoryDetailNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryDetailNode {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    slug: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    name: String,
+    #[serde(rename = "displayName", default, deserialize_with = "deserialize_null_default")]
+    display_name: String,
+    #[serde(rename = "boxArtURL", default, deserialize_with = "deserialize_null_default")]
+    box_art_url: String,
+    #[serde(rename = "viewersCount", default, deserialize_with = "deserialize_null_default")]
+    viewers_count: u64,
+    #[serde(rename = "followersCount")]
+    followers_count: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    tags: Vec<GqlCategoryTagNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryTagNode {
+    #[serde(rename = "localizedName", default, deserialize_with = "deserialize_null_default")]
+    localized_name: String,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryVideosResponse {
+    data: Option<GqlCategoryVideosData>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryVideosData {
+    game: Option<GqlCategoryVideosGame>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryVideosGame {
+    #[serde(rename = "displayName", default, deserialize_with = "deserialize_null_default")]
+    display_name: String,
+    videos: Option<GqlCategoryVideosConn>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryVideosConn {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    edges: Vec<GqlCategoryVideoEdge>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryVideoEdge {
+    node: Option<GqlCategoryVideoNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryVideoNode {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    title: String,
+    #[serde(rename = "previewThumbnailURL", default, deserialize_with = "deserialize_null_default")]
+    preview_thumbnail_url: String,
+    #[serde(rename = "lengthSeconds", default, deserialize_with = "deserialize_null_default")]
+    length_seconds: u64,
+    #[serde(rename = "viewCount", default, deserialize_with = "deserialize_null_default")]
+    view_count: u64,
+    #[serde(rename = "createdAt", default, deserialize_with = "deserialize_null_default")]
+    created_at: String,
+    game: Option<GqlStreamGame>,
+    owner: Option<GqlCategoryMediaOwner>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryMediaOwner {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    login: String,
+    #[serde(rename = "displayName", default, deserialize_with = "deserialize_null_default")]
+    display_name: String,
+    #[serde(rename = "profileImageURL", default, deserialize_with = "deserialize_null_default")]
+    profile_image_url: String,
+    roles: Option<GqlBroadcasterRoles>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryClipsResponse {
+    data: Option<GqlCategoryClipsData>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryClipsData {
+    game: Option<GqlCategoryClipsGame>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryClipsGame {
+    #[serde(rename = "displayName", default, deserialize_with = "deserialize_null_default")]
+    display_name: String,
+    clips: Option<GqlCategoryClipsConn>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryClipsConn {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    edges: Vec<GqlCategoryClipEdge>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryClipEdge {
+    node: Option<GqlCategoryClipNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlCategoryClipNode {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    slug: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    title: String,
+    #[serde(rename = "thumbnailURL", default, deserialize_with = "deserialize_null_default")]
+    thumbnail_url: String,
+    #[serde(rename = "durationSeconds", default, deserialize_with = "deserialize_null_default")]
+    duration_seconds: u32,
+    #[serde(rename = "viewCount", default, deserialize_with = "deserialize_null_default")]
+    view_count: u64,
+    #[serde(rename = "createdAt", default, deserialize_with = "deserialize_null_default")]
+    created_at: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    url: String,
+    game: Option<GqlStreamGame>,
+    curator: Option<GqlClipCurator>,
+    broadcaster: Option<GqlCategoryMediaOwner>,
+}
+
+pub(crate) fn normalize_gql_languages(languages: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in languages {
+        let code = raw.trim().to_ascii_uppercase();
+        if (2..=3).contains(&code.len())
+            && code.chars().all(|c| c.is_ascii_alphabetic())
+            && seen.insert(code.clone())
+        {
+            out.push(code);
+        }
+    }
+    out
+}
+
+pub(crate) fn normalize_gql_freeform_tag(tag: Option<&str>) -> Option<String> {
+    let raw = tag?.trim();
+    let stripped = raw.trim_start_matches('#').trim();
+    if stripped.is_empty() {
+        return None;
+    }
+    let collapsed: String = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clipped: String = collapsed.chars().take(25).collect();
+    if clipped.is_empty() {
+        None
+    } else {
+        Some(clipped)
+    }
+}
+
+pub(crate) fn build_directory_stream_options(
+    sort: StreamSortOrder,
+    languages: &[String],
+    tag: Option<&str>,
+) -> serde_json::Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert(
+        "sort".to_string(),
+        serde_json::Value::String(sort.as_gql_enum().to_string()),
+    );
+    let langs = normalize_gql_languages(languages);
+    if !langs.is_empty() {
+        obj.insert("broadcasterLanguages".to_string(), json!(langs));
+    }
+    if let Some(clean_tag) = normalize_gql_freeform_tag(tag) {
+        obj.insert("freeformTags".to_string(), json!([clean_tag]));
+    }
+    serde_json::Value::Object(obj)
+}
+
+fn map_filtered_stream_edges(
+    edges: Vec<GqlFilteredStreamEdge>,
+    fallback_game: &str,
+) -> Vec<DirectoryStreamItem> {
+    let mut out = Vec::new();
+    for edge in edges {
+        let Some(node) = edge.node else {
+            continue;
+        };
+        let Some(b) = node.broadcaster else {
+            continue;
+        };
+        let login = b.login.trim().to_ascii_lowercase();
+        if login.is_empty() {
+            continue;
+        }
+        let display_name = if b.display_name.trim().is_empty() {
+            login.clone()
+        } else {
+            b.display_name.trim().to_string()
+        };
+        let game_name = node
+            .game
+            .map(|g| g.display_name.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| fallback_game.to_string());
+        let lang = {
+            let clean = node.language.trim().to_ascii_uppercase();
+            if clean.is_empty() {
+                None
+            } else {
+                Some(clean)
+            }
+        };
+        out.push(DirectoryStreamItem {
+            broadcaster_id: b.id,
+            broadcaster_login: login,
+            broadcaster_name: display_name,
+            title: node.title,
+            game_name,
+            viewer_count: node.viewers_count,
+            thumbnail_url: format_thumbnail_url(&node.preview_image_url, 640, 360),
+            avatar_url: b.profile_image_url,
+            started_at: node.created_at,
+            is_mature: false,
+            is_partner: b.roles.map(|r| r.is_partner).unwrap_or(false),
+            language: lang,
+        });
+    }
+    out
+}
+
+fn parse_filtered_top_streams_payload(body: &str) -> Result<Vec<DirectoryStreamItem>, CoreError> {
+    let parsed: GqlFilteredStreamsResponse = serde_json::from_str(body)?;
+    let edges = parsed
+        .data
+        .and_then(|d| d.streams)
+        .map(|s| s.edges)
+        .unwrap_or_default();
+    Ok(map_filtered_stream_edges(edges, ""))
+}
+
+fn parse_filtered_category_streams_payload(
+    body: &str,
+    fallback_category: &str,
+) -> Result<Vec<DirectoryStreamItem>, CoreError> {
+    let parsed: GqlFilteredStreamsResponse = serde_json::from_str(body)?;
+    let Some(game) = parsed.data.and_then(|d| d.game) else {
+        return Ok(Vec::new());
+    };
+    let display = if !game.display_name.trim().is_empty() {
+        game.display_name.trim().to_string()
+    } else {
+        fallback_category.trim().to_string()
+    };
+    let edges = game.streams.map(|s| s.edges).unwrap_or_default();
+    Ok(map_filtered_stream_edges(edges, &display))
+}
+
+fn parse_category_detail_payload(
+    body: &str,
+    fallback_name: &str,
+) -> Result<CategoryDetail, CoreError> {
+    let parsed: GqlCategoryDetailResponse = serde_json::from_str(body)?;
+    let Some(game) = parsed.data.and_then(|d| d.game) else {
+        return Err(CoreError::StreamUnavailable(format!(
+            "Category '{fallback_name}' was not found"
+        )));
+    };
+    let name = if !game.name.trim().is_empty() {
+        game.name.trim().to_string()
+    } else {
+        fallback_name.trim().to_string()
+    };
+    let display_name = if !game.display_name.trim().is_empty() {
+        game.display_name.trim().to_string()
+    } else {
+        name.clone()
+    };
+    let mut tags = Vec::new();
+    let mut seen_tags = std::collections::HashSet::new();
+    for t in game.tags {
+        let clean = t.localized_name.trim().to_string();
+        if !clean.is_empty() && seen_tags.insert(clean.to_ascii_lowercase()) {
+            tags.push(clean);
+            if tags.len() >= 8 {
+                break;
+            }
+        }
+    }
+    Ok(CategoryDetail {
+        id: game.id,
+        slug: game.slug,
+        name,
+        display_name,
+        box_art_url: format_thumbnail_url(&game.box_art_url, 285, 380),
+        viewer_count: game.viewers_count,
+        follower_count: game.followers_count,
+        tags,
+    })
+}
+
+fn parse_category_videos_payload(
+    body: &str,
+    fallback_game: &str,
+) -> Result<Vec<CategoryVideo>, CoreError> {
+    let parsed: GqlCategoryVideosResponse = serde_json::from_str(body)?;
+    let Some(game) = parsed.data.and_then(|d| d.game) else {
+        return Ok(Vec::new());
+    };
+    let game_fallback = if !game.display_name.trim().is_empty() {
+        game.display_name.trim().to_string()
+    } else {
+        fallback_game.trim().to_string()
+    };
+    let edges = game.videos.map(|v| v.edges).unwrap_or_default();
+    let mut out = Vec::with_capacity(edges.len());
+    for edge in edges {
+        let Some(node) = edge.node else {
+            continue;
+        };
+        let id = node.id.trim().to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let owner = node.owner;
+        let channel_login = owner
+            .as_ref()
+            .map(|o| o.login.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let channel_display_name = owner
+            .as_ref()
+            .map(|o| o.display_name.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| channel_login.clone());
+        let channel_avatar_url = owner
+            .as_ref()
+            .map(|o| o.profile_image_url.trim().to_string())
+            .unwrap_or_default();
+        let channel_is_partner = owner
+            .and_then(|o| o.roles)
+            .map(|r| r.is_partner)
+            .unwrap_or(false);
+        let game_name = node
+            .game
+            .map(|g| g.display_name.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if game_fallback.is_empty() {
+                    None
+                } else {
+                    Some(game_fallback.clone())
+                }
+            });
+        out.push(CategoryVideo {
+            url: format!("https://www.twitch.tv/videos/{id}"),
+            id,
+            title: node.title,
+            thumbnail_url: format_thumbnail_url(&node.preview_thumbnail_url, 640, 360),
+            length_seconds: node.length_seconds,
+            view_count: node.view_count,
+            created_at: node.created_at,
+            game_name,
+            channel_login,
+            channel_display_name,
+            channel_avatar_url,
+            channel_is_partner,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_category_clips_payload(
+    body: &str,
+    fallback_game: &str,
+) -> Result<Vec<CategoryClip>, CoreError> {
+    let parsed: GqlCategoryClipsResponse = serde_json::from_str(body)?;
+    let Some(game) = parsed.data.and_then(|d| d.game) else {
+        return Ok(Vec::new());
+    };
+    let game_fallback = if !game.display_name.trim().is_empty() {
+        game.display_name.trim().to_string()
+    } else {
+        fallback_game.trim().to_string()
+    };
+    let edges = game.clips.map(|c| c.edges).unwrap_or_default();
+    let mut out = Vec::with_capacity(edges.len());
+    for edge in edges {
+        let Some(node) = edge.node else {
+            continue;
+        };
+        let slug = node.slug.trim().to_string();
+        if slug.is_empty() {
+            continue;
+        }
+        let broadcaster = node.broadcaster;
+        let channel_login = broadcaster
+            .as_ref()
+            .map(|o| o.login.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let channel_display_name = broadcaster
+            .as_ref()
+            .map(|o| o.display_name.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| channel_login.clone());
+        let channel_avatar_url = broadcaster
+            .as_ref()
+            .map(|o| o.profile_image_url.trim().to_string())
+            .unwrap_or_default();
+        let channel_is_partner = broadcaster
+            .and_then(|o| o.roles)
+            .map(|r| r.is_partner)
+            .unwrap_or(false);
+        let curator_name = node
+            .curator
+            .map(|c| {
+                if !c.display_name.trim().is_empty() {
+                    c.display_name.trim().to_string()
+                } else {
+                    c.login.trim().to_string()
+                }
+            })
+            .filter(|s| !s.is_empty());
+        let game_name = node
+            .game
+            .map(|g| g.display_name.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if game_fallback.is_empty() {
+                    None
+                } else {
+                    Some(game_fallback.clone())
+                }
+            });
+        let url = if !node.url.trim().is_empty() {
+            node.url.trim().to_string()
+        } else {
+            format!("https://clips.twitch.tv/{slug}")
+        };
+        out.push(CategoryClip {
+            slug,
+            title: node.title,
+            thumbnail_url: node.thumbnail_url,
+            duration_seconds: node.duration_seconds,
+            view_count: node.view_count,
+            created_at: node.created_at,
+            game_name,
+            curator_name,
+            url,
+            channel_login,
+            channel_display_name,
+            channel_avatar_url,
+            channel_is_partner,
+        });
+    }
+    Ok(out)
+}
+
+pub async fn get_public_top_streams_filtered(
+    http: &reqwest::Client,
+    sort: StreamSortOrder,
+    languages: &[String],
+    tag: Option<&str>,
+    limit: u32,
+) -> Result<Vec<DirectoryStreamItem>, CoreError> {
+    let first = limit.clamp(1, 50);
+    let opts = build_directory_stream_options(sort, languages, tag);
+    let gql = r#"
+        query TopLiveStreamsFiltered($first: Int!, $opts: StreamOptions) {
+            streams(first: $first, options: $opts) {
+                edges {
+                    node {
+                        title
+                        viewersCount
+                        createdAt
+                        language
+                        previewImageURL(width: 640, height: 360)
+                        game { displayName }
+                        broadcaster {
+                            id
+                            login
+                            displayName
+                            profileImageURL(width: 150)
+                            roles { isPartner }
+                        }
+                    }
+                }
+            }
+        }
+    "#;
+
+    let resp = http
+        .post(GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": gql,
+            "variables": { "first": first, "opts": opts }
+        }))
+        .send()
+        .await?;
+
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: status.as_u16(),
+            message: body,
+        });
+    }
+
+    parse_filtered_top_streams_payload(&body)
+}
+
+pub async fn get_category_detail(
+    http: &reqwest::Client,
+    category_name: &str,
+) -> Result<CategoryDetail, CoreError> {
+    let trimmed = category_name.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "Category name must not be empty".to_string(),
+        ));
+    }
+    let gql = r#"
+        query CategoryDetail($name: String!) {
+            game(name: $name) {
+                id
+                slug
+                name
+                displayName
+                boxArtURL(width: 285, height: 380)
+                viewersCount
+                followersCount
+                tags(tagType: CONTENT) {
+                    localizedName
+                }
+            }
+        }
+    "#;
+
+    let resp = http
+        .post(GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": gql,
+            "variables": { "name": trimmed }
+        }))
+        .send()
+        .await?;
+
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: status.as_u16(),
+            message: body,
+        });
+    }
+
+    parse_category_detail_payload(&body, trimmed)
+}
+
+pub async fn get_category_streams_filtered(
+    http: &reqwest::Client,
+    category_name: &str,
+    sort: StreamSortOrder,
+    languages: &[String],
+    tag: Option<&str>,
+    limit: u32,
+) -> Result<Vec<DirectoryStreamItem>, CoreError> {
+    let trimmed = category_name.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let first = limit.clamp(1, 50);
+    let opts = build_directory_stream_options(sort, languages, tag);
+    let gql = r#"
+        query CategoryStreamsFiltered($name: String!, $first: Int!, $opts: GameStreamOptions) {
+            game(name: $name) {
+                displayName
+                streams(first: $first, options: $opts) {
+                    edges {
+                        node {
+                            title
+                            viewersCount
+                            createdAt
+                            language
+                            previewImageURL(width: 640, height: 360)
+                            game { displayName }
+                            broadcaster {
+                                id
+                                login
+                                displayName
+                                profileImageURL(width: 150)
+                                roles { isPartner }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    "#;
+
+    let resp = http
+        .post(GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": gql,
+            "variables": { "name": trimmed, "first": first, "opts": opts }
+        }))
+        .send()
+        .await?;
+
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: status.as_u16(),
+            message: body,
+        });
+    }
+
+    parse_filtered_category_streams_payload(&body, trimmed)
+}
+
+pub async fn get_category_videos(
+    http: &reqwest::Client,
+    category_name: &str,
+    limit: u32,
+) -> Result<Vec<CategoryVideo>, CoreError> {
+    let trimmed = category_name.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let first = limit.clamp(1, 30);
+    let gql = r#"
+        query CategoryVideos($name: String!, $first: Int!) {
+            game(name: $name) {
+                displayName
+                videos(first: $first, sort: VIEWS, types: [ARCHIVE]) {
+                    edges {
+                        node {
+                            id
+                            title
+                            previewThumbnailURL(width: 640, height: 360)
+                            lengthSeconds
+                            viewCount
+                            createdAt
+                            game { displayName }
+                            owner {
+                                login
+                                displayName
+                                profileImageURL(width: 150)
+                                roles { isPartner }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    "#;
+
+    let resp = http
+        .post(GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": gql,
+            "variables": { "name": trimmed, "first": first }
+        }))
+        .send()
+        .await?;
+
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: status.as_u16(),
+            message: body,
+        });
+    }
+
+    parse_category_videos_payload(&body, trimmed)
+}
+
+pub async fn get_category_clips(
+    http: &reqwest::Client,
+    category_name: &str,
+    period: ClipPeriod,
+    limit: u32,
+) -> Result<Vec<CategoryClip>, CoreError> {
+    let trimmed = category_name.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let first = limit.clamp(1, 30);
+    let period_enum = period.as_gql_enum();
+    let gql = format!(
+        r#"
+        query CategoryClips($name: String!, $first: Int!) {{
+            game(name: $name) {{
+                displayName
+                clips(first: $first, criteria: {{ period: {period_enum} }}) {{
+                    edges {{
+                        node {{
+                            slug
+                            title
+                            thumbnailURL
+                            durationSeconds
+                            viewCount
+                            createdAt
+                            url
+                            game {{ displayName }}
+                            curator {{ displayName login }}
+                            broadcaster {{
+                                login
+                                displayName
+                                profileImageURL(width: 150)
+                                roles {{ isPartner }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+    "#
+    );
+
+    let resp = http
+        .post(GQL_URL)
+        .header("Client-Id", TWITCH_WEB_CLIENT_ID)
+        .json(&json!({
+            "query": gql,
+            "variables": { "name": trimmed, "first": first }
+        }))
+        .send()
+        .await?;
+
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        return Err(CoreError::HttpStatus {
+            status: status.as_u16(),
+            message: body,
+        });
+    }
+
+    parse_category_clips_payload(&body, trimmed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2989,5 +3812,176 @@ mod tests {
             .expect("empty query ok");
         assert!(res.text_suggestions.is_empty());
         assert!(res.items.is_empty());
+    }
+
+    #[test]
+    fn stream_sort_order_maps_to_expected_gql_enums() {
+        assert_eq!(StreamSortOrder::Recommended.as_gql_enum(), "RELEVANCE");
+        assert_eq!(StreamSortOrder::ViewersDesc.as_gql_enum(), "VIEWER_COUNT");
+        assert_eq!(StreamSortOrder::ViewersAsc.as_gql_enum(), "VIEWER_COUNT_ASC");
+        assert_eq!(StreamSortOrder::RecentlyStarted.as_gql_enum(), "RECENT");
+    }
+
+    #[test]
+    fn directory_options_normalize_languages_and_freeform_tag() {
+        let langs = vec![
+            " en ".to_string(),
+            "ja".to_string(),
+            "EN".to_string(),
+            "invalid123".to_string(),
+            "".to_string(),
+        ];
+        assert_eq!(
+            normalize_gql_languages(&langs),
+            vec!["EN".to_string(), "JA".to_string()]
+        );
+        assert_eq!(
+            normalize_gql_freeform_tag(Some("  ##VTuber  ")),
+            Some("VTuber".to_string())
+        );
+        assert_eq!(normalize_gql_freeform_tag(Some("  ###  ")), None);
+        assert_eq!(normalize_gql_freeform_tag(None), None);
+
+        let opts = build_directory_stream_options(
+            StreamSortOrder::RecentlyStarted,
+            &langs,
+            Some("#FPS"),
+        );
+        assert_eq!(opts["sort"], "RECENT");
+        assert_eq!(opts["broadcasterLanguages"], json!(["EN", "JA"]));
+        assert_eq!(opts["freeformTags"], json!(["FPS"]));
+    }
+
+    #[test]
+    fn category_detail_videos_and_clips_parse_with_null_resilience() {
+        let detail_json = r#"{
+            "data": {
+                "game": {
+                    "id": "32982",
+                    "slug": "grand-theft-auto-v",
+                    "name": "Grand Theft Auto V",
+                    "displayName": "Grand Theft Auto V",
+                    "boxArtURL": "https://cdn.example/gta-{width}x{height}.jpg",
+                    "viewersCount": 12450,
+                    "followersCount": 82580807,
+                    "tags": [
+                        { "localizedName": "FPS" },
+                        { "localizedName": "Shooter" },
+                        { "localizedName": "fps" },
+                        { "localizedName": null }
+                    ]
+                }
+            }
+        }"#;
+        let detail = parse_category_detail_payload(detail_json, "GTA V").expect("detail parses");
+        assert_eq!(detail.id, "32982");
+        assert_eq!(detail.follower_count, Some(82580807));
+        assert_eq!(detail.tags, vec!["FPS".to_string(), "Shooter".to_string()]);
+        assert!(detail.box_art_url.contains("285x380"));
+
+        let videos_json = r#"{
+            "data": {
+                "game": {
+                    "displayName": "Grand Theft Auto V",
+                    "videos": {
+                        "edges": [
+                            {
+                                "node": {
+                                    "id": "2962897468",
+                                    "title": "Big Heist",
+                                    "previewThumbnailURL": "https://cdn.example/v-{width}x{height}.jpg",
+                                    "lengthSeconds": 7200,
+                                    "viewCount": 54321,
+                                    "createdAt": "2026-12-20T09:00:00Z",
+                                    "game": null,
+                                    "owner": {
+                                        "login": "fps_shaka",
+                                        "displayName": "fps_shaka",
+                                        "profileImageURL": "https://cdn.example/shaka.png",
+                                        "roles": { "isPartner": true }
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        }"#;
+        let videos = parse_category_videos_payload(videos_json, "Grand Theft Auto V")
+            .expect("videos parse");
+        assert_eq!(videos.len(), 1);
+        assert_eq!(videos[0].channel_login, "fps_shaka");
+        assert!(videos[0].channel_is_partner);
+        assert_eq!(videos[0].game_name.as_deref(), Some("Grand Theft Auto V"));
+        assert_eq!(videos[0].url, "https://www.twitch.tv/videos/2962897468");
+
+        let clips_json = r#"{
+            "data": {
+                "game": {
+                    "displayName": "Grand Theft Auto V",
+                    "clips": {
+                        "edges": [
+                            {
+                                "node": {
+                                    "slug": "CoolClipSlug",
+                                    "title": "Wild Stunt",
+                                    "thumbnailURL": "https://cdn.example/clip.jpg",
+                                    "durationSeconds": 28,
+                                    "viewCount": 9876,
+                                    "createdAt": "2026-12-24T12:00:00Z",
+                                    "url": null,
+                                    "game": { "displayName": "Grand Theft Auto V" },
+                                    "curator": { "displayName": "Clipper", "login": "clipper" },
+                                    "broadcaster": {
+                                        "login": "shroud",
+                                        "displayName": "shroud",
+                                        "profileImageURL": "https://cdn.example/shroud.png",
+                                        "roles": null
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        }"#;
+        let clips = parse_category_clips_payload(clips_json, "Grand Theft Auto V")
+            .expect("clips parse");
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].slug, "CoolClipSlug");
+        assert_eq!(clips[0].channel_login, "shroud");
+        assert!(!clips[0].channel_is_partner);
+        assert_eq!(clips[0].curator_name.as_deref(), Some("Clipper"));
+        assert_eq!(clips[0].url, "https://clips.twitch.tv/CoolClipSlug");
+
+        let streams_json = r#"{
+            "data": {
+                "streams": {
+                    "edges": [
+                        {
+                            "node": {
+                                "title": "Ranked Grind",
+                                "viewersCount": 4200,
+                                "createdAt": "2026-12-26T05:00:00Z",
+                                "language": "ja",
+                                "previewImageURL": "https://cdn.example/s-{width}x{height}.jpg",
+                                "game": { "displayName": "VALORANT" },
+                                "broadcaster": {
+                                    "id": "100",
+                                    "login": "tenz",
+                                    "displayName": "TenZ",
+                                    "profileImageURL": "https://cdn.example/tenz.png",
+                                    "roles": { "isPartner": true }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        }"#;
+        let streams = parse_filtered_top_streams_payload(streams_json).expect("streams parse");
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].language.as_deref(), Some("JA"));
+        assert_eq!(streams[0].broadcaster_login, "tenz");
     }
 }

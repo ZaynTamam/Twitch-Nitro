@@ -7,6 +7,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.twitchnitro.app.data.BackupImportSummary
 import com.twitchnitro.app.data.DefaultQualityPref
+import com.twitchnitro.app.data.DirectorySortUi
+import com.twitchnitro.app.data.FollowedCategory
 import com.twitchnitro.app.data.LivePreviewMode
 import com.twitchnitro.app.data.NitroBackupPayload
 import com.twitchnitro.app.data.NitroRepository
@@ -16,9 +18,11 @@ import com.twitchnitro.app.data.SearchSuggestionSeqGuard
 import com.twitchnitro.app.data.StartTab
 import com.twitchnitro.app.data.StoredCredentials
 import com.twitchnitro.app.data.encodeBackupJson
+import com.twitchnitro.app.data.normalizeFilterTag
 import com.twitchnitro.app.data.suspendRunCatching
 import com.twitchnitro.app.data.toUserFriendlyMessage
 import com.twitchnitro.app.ui.components.MainNavTab
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,10 +32,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import uniffi.twitch_ffi.FfiCategory
 import uniffi.twitch_ffi.FfiChannelSearchItem
+import uniffi.twitch_ffi.FfiDirectoryStreamItem
 import uniffi.twitch_ffi.FfiLiveChannel
 import uniffi.twitch_ffi.FfiSearchSuggestionItem
 import uniffi.twitch_ffi.FfiSearchSuggestionKind
 import uniffi.twitch_ffi.FfiSearchSuggestions
+import uniffi.twitch_ffi.FfiStreamSortOrder
 
 enum class FeedTab {
     Following,
@@ -103,6 +109,7 @@ data class LiveChannelUi(
     val avatarUrl: String,
     val isPartner: Boolean = false,
     val startedAt: String = "",
+    val language: String? = null,
 )
 
 @Immutable
@@ -142,10 +149,14 @@ data class HomeUiState(
     val errorMessage: String? = null,
     val activeBrowseTab: BrowseTab = BrowseTab.Categories,
     val selectedBrowseLanguage: BrowseLanguage = BrowseLanguage.All,
+    val liveSortOrder: DirectorySortUi = DirectorySortUi.Recommended,
+    val selectedLiveLanguage: String? = null,
+    val selectedLiveTag: String? = null,
     val browseLiveChannels: List<LiveChannelUi> = emptyList(),
     val isLoadingBrowseLive: Boolean = false,
     val isRefreshingBrowseLive: Boolean = false,
     val browseLiveError: String? = null,
+    val followedCategories: List<FollowedCategory> = emptyList(),
     val categories: List<CategoryUi> = emptyList(),
     val isLoadingCategories: Boolean = false,
     val isRefreshingCategories: Boolean = false,
@@ -181,6 +192,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
     private var categoriesJob: Job? = null
     private var categoryStreamsJob: Job? = null
     private var browseLiveJob: Job? = null
+    private val browseLiveSeq = AtomicLong(0L)
     private var userSelectedFeedTab: Boolean = false
     private val suggestionCache = SearchSessionCache<SearchSuggestionsUi>(maxEntries = 20)
     private val suggestionSeqGuard = SearchSuggestionSeqGuard()
@@ -197,6 +209,11 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
         viewModelScope.launch {
             repo.recentSearches.collect { recent ->
                 _uiState.update { it.copy(recentSearches = recent) }
+            }
+        }
+        viewModelScope.launch {
+            repo.followedCategories.collect { followed ->
+                _uiState.update { it.copy(followedCategories = followed) }
             }
         }
         viewModelScope.launch {
@@ -420,9 +437,77 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
             _uiState.update { it.copy(categoryStreams = emptyList(), categoryStreamsError = null) }
             refreshSelectedBrowseCategory(isPullToRefresh = false)
         } else if (_uiState.value.activeBrowseTab == BrowseTab.LiveChannels) {
-            _uiState.update { it.copy(browseLiveChannels = emptyList(), browseLiveError = null) }
-            refreshBrowseLiveChannels(isPullToRefresh = false)
+            applyLiveDirectoryFilters(
+                languageCode = language.code?.uppercase(),
+                tag = _uiState.value.selectedLiveTag,
+            )
         }
+    }
+
+    fun ensureCategoryFollowsLoaded() {
+        repo.ensureCategoryFollowsLoaded()
+    }
+
+    fun toggleFollowedCategory(category: FollowedCategory) {
+        viewModelScope.launch {
+            suspendRunCatching { repo.toggleFollowedCategory(category) }
+        }
+    }
+
+    fun selectLiveSortOrder(sort: DirectorySortUi) {
+        if (_uiState.value.liveSortOrder == sort) return
+        _uiState.update {
+            it.copy(
+                liveSortOrder = sort,
+                browseLiveChannels = emptyList(),
+                browseLiveError = null,
+            )
+        }
+        refreshBrowseLiveChannels(isPullToRefresh = false)
+    }
+
+    fun applyLiveDirectoryFilters(languageCode: String?, tag: String?) {
+        val cleanLang = languageCode?.trim()?.uppercase()?.ifEmpty { null }
+        val cleanTag = normalizeFilterTag(tag)
+        val state = _uiState.value
+        if (state.selectedLiveLanguage == cleanLang && state.selectedLiveTag == cleanTag) return
+        _uiState.update {
+            it.copy(
+                selectedLiveLanguage = cleanLang,
+                selectedLiveTag = cleanTag,
+                browseLiveChannels = emptyList(),
+                browseLiveError = null,
+            )
+        }
+        refreshBrowseLiveChannels(isPullToRefresh = false)
+    }
+
+    fun clearLiveLanguageFilter() {
+        applyLiveDirectoryFilters(languageCode = null, tag = _uiState.value.selectedLiveTag)
+    }
+
+    fun clearLiveTagFilter() {
+        applyLiveDirectoryFilters(languageCode = _uiState.value.selectedLiveLanguage, tag = null)
+    }
+
+    fun resetLiveDirectoryFilters() {
+        val state = _uiState.value
+        if (state.liveSortOrder == DirectorySortUi.Recommended &&
+            state.selectedLiveLanguage == null &&
+            state.selectedLiveTag == null
+        ) {
+            return
+        }
+        _uiState.update {
+            it.copy(
+                liveSortOrder = DirectorySortUi.Recommended,
+                selectedLiveLanguage = null,
+                selectedLiveTag = null,
+                browseLiveChannels = emptyList(),
+                browseLiveError = null,
+            )
+        }
+        refreshBrowseLiveChannels(isPullToRefresh = false)
     }
 
     fun ensureBrowseLiveLoaded() {
@@ -433,7 +518,11 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
 
     fun refreshBrowseLiveChannels(isPullToRefresh: Boolean = true) {
         browseLiveJob?.cancel()
-        val lang = _uiState.value.selectedBrowseLanguage
+        val seq = browseLiveSeq.incrementAndGet()
+        val state = _uiState.value
+        val sort = state.liveSortOrder
+        val langs = state.selectedLiveLanguage?.let(::listOf).orEmpty()
+        val tag = state.selectedLiveTag
         browseLiveJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -444,14 +533,19 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
             }
             try {
                 val result = suspendRunCatching {
-                    repo.fetchPublicTopStreams(30u, language = lang.code)
+                    repo.fetchPublicTopStreamsFiltered(
+                        sort = sort.toFfiSortOrder(),
+                        languages = langs,
+                        tag = tag,
+                        limit = 30u,
+                    )
                 }
-                if (_uiState.value.selectedBrowseLanguage != lang) return@launch
+                if (browseLiveSeq.get() != seq) return@launch
                 result.fold(
                     onSuccess = { list ->
                         _uiState.update {
                             it.copy(
-                                browseLiveChannels = list.map(::toUi),
+                                browseLiveChannels = list.map(::toDirectoryStreamUi),
                                 isLoadingBrowseLive = false,
                                 isRefreshingBrowseLive = false,
                                 browseLiveError = null,
@@ -469,7 +563,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                     },
                 )
             } finally {
-                if (_uiState.value.selectedBrowseLanguage == lang) {
+                if (browseLiveSeq.get() == seq) {
                     _uiState.update { it.copy(isRefreshingBrowseLive = false) }
                 }
             }
@@ -477,6 +571,7 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
     }
 
     fun ensureCategoriesLoaded() {
+        repo.ensureCategoryFollowsLoaded()
         val state = _uiState.value
         if (state.categories.isNotEmpty() || state.isLoadingCategories) return
         refreshCategories(isPullToRefresh = false)
@@ -524,16 +619,15 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
     fun openBrowseCategory(categoryName: String) {
         val trimmed = categoryName.trim()
         if (trimmed.isEmpty()) return
+        repo.ensureCategoryFollowsLoaded()
         _uiState.update {
             it.copy(
                 activeBrowseTab = BrowseTab.Categories,
                 selectedBrowseCategory = trimmed,
-                selectedBrowseLanguage = BrowseLanguage.All,
                 categoryStreams = emptyList(),
                 categoryStreamsError = null,
             )
         }
-        refreshSelectedBrowseCategory(isPullToRefresh = false)
     }
 
     fun refreshSelectedBrowseCategory(isPullToRefresh: Boolean = true) {
@@ -1055,6 +1149,20 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
         avatarUrl = c.avatarUrl,
         isPartner = c.isPartner,
         startedAt = c.startedAt,
+    )
+
+    private fun toDirectoryStreamUi(c: FfiDirectoryStreamItem): LiveChannelUi = LiveChannelUi(
+        broadcasterId = c.broadcasterId,
+        login = c.broadcasterLogin,
+        displayName = c.broadcasterName,
+        title = c.title,
+        gameName = c.gameName,
+        viewerCount = c.viewerCount.toLong(),
+        thumbnailUrl = c.thumbnailUrl,
+        avatarUrl = c.avatarUrl,
+        isPartner = c.isPartner,
+        startedAt = c.startedAt,
+        language = c.language,
     )
 
     private fun toSearchUi(c: FfiChannelSearchItem): SearchResultUi = SearchResultUi(

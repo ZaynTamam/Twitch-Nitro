@@ -72,6 +72,7 @@ import com.twitchnitro.app.data.LivePreviewMode
 import com.twitchnitro.app.data.NetworkMonitor
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.data.StartTab
+import com.twitchnitro.app.data.isCategoryFollowed
 import com.twitchnitro.app.data.parseTwitchChannelLogin
 import com.twitchnitro.app.data.shouldTriggerAutoReconnect
 import com.twitchnitro.app.data.suspendRunCatching
@@ -91,6 +92,8 @@ import com.twitchnitro.app.ui.components.NitroBottomNavBar
 import com.twitchnitro.app.ui.components.OfflineStatusBanner
 import com.twitchnitro.app.ui.screens.BrowseScreen
 import com.twitchnitro.app.ui.screens.BrowseTab
+import com.twitchnitro.app.ui.screens.CategoryDetailScreen
+import com.twitchnitro.app.ui.screens.CategoryDetailViewModel
 import com.twitchnitro.app.ui.screens.ChannelClipUi
 import com.twitchnitro.app.ui.screens.ChannelProfileUi
 import com.twitchnitro.app.ui.screens.ChannelScreen
@@ -496,7 +499,9 @@ private fun TwitchNitroRoot(
                 )
         }
     }
-    val isSearchScreenOpen = selectedNavTab == MainNavTab.Browse && homeState.isSearchActive
+    val isSearchScreenOpen = selectedNavTab == MainNavTab.Browse &&
+        homeState.isSearchActive &&
+        homeState.selectedBrowseCategory == null
     val isPlayerOverlayActive = activePlayerSession != null || playbackState.activeChannelLogin.isNotBlank()
     val isFeedVisible = isAppForeground &&
         !isPlayerExpandedOrDragging &&
@@ -504,14 +509,12 @@ private fun TwitchNitroRoot(
         !homeState.loginFlow.isOpen &&
         !isSearchScreenOpen &&
         (
-            selectedNavTab == MainNavTab.Home ||
+            homeState.selectedBrowseCategory != null ||
+                selectedNavTab == MainNavTab.Home ||
                 (
                     selectedNavTab == MainNavTab.Browse &&
                         homeState.searchQuery.isEmpty() &&
-                        (
-                            homeState.selectedBrowseCategory != null ||
-                                homeState.activeBrowseTab == BrowseTab.LiveChannels
-                        )
+                        homeState.activeBrowseTab == BrowseTab.LiveChannels
                 )
         )
     val isOnWifi = remember(
@@ -624,7 +627,20 @@ private fun TwitchNitroRoot(
         activeChannelProfileLogin = null
     }
 
-    BackHandler(enabled = !isPlayerExpandedOrDragging && activeChannelProfileLogin == null && selectedNavTab != MainNavTab.Home) {
+    BackHandler(
+        enabled = !isPlayerExpandedOrDragging &&
+            activeChannelProfileLogin == null &&
+            homeState.selectedBrowseCategory != null,
+    ) {
+        homeVm.clearBrowseCategory()
+    }
+
+    BackHandler(
+        enabled = !isPlayerExpandedOrDragging &&
+            activeChannelProfileLogin == null &&
+            homeState.selectedBrowseCategory == null &&
+            selectedNavTab != MainNavTab.Home,
+    ) {
         selectedNavTab = MainNavTab.Home
     }
 
@@ -846,13 +862,13 @@ private fun TwitchNitroRoot(
                     bottomContentPadding = feedBottomContentPadding,
                     onFeedScrollDelta = onFeedScrollDelta,
                     onSelectBrowseTab = homeVm::selectBrowseTab,
-                    onSelectBrowseLanguage = homeVm::selectBrowseLanguage,
+                    onSelectLiveSortOrder = homeVm::selectLiveSortOrder,
+                    onApplyLiveFilters = homeVm::applyLiveDirectoryFilters,
+                    onClearLiveLanguageFilter = homeVm::clearLiveLanguageFilter,
+                    onClearLiveTagFilter = homeVm::clearLiveTagFilter,
+                    onResetLiveFilters = homeVm::resetLiveDirectoryFilters,
                     onRefreshCategories = { homeVm.refreshCategories(isPullToRefresh = true) },
                     onOpenCategory = homeVm::openBrowseCategory,
-                    onRefreshCategoryStreams = {
-                        homeVm.refreshSelectedBrowseCategory(isPullToRefresh = true)
-                    },
-                    onClearCategory = homeVm::clearBrowseCategory,
                     onEnterSearchMode = homeVm::enterSearchMode,
                     onExitSearchMode = homeVm::exitSearchMode,
                     onSearchQueryChange = homeVm::onSearchQueryChanged,
@@ -886,6 +902,72 @@ private fun TwitchNitroRoot(
                     onSignOut = homeVm::signOut,
                 )
             }
+        }
+
+        val categoryDetailName = homeState.selectedBrowseCategory
+        if (categoryDetailName != null) {
+            val categoryStoreOwner = rememberChannelViewModelStoreOwner(
+                "category-detail-${categoryDetailName.lowercase()}",
+            )
+            val categoryVm: CategoryDetailViewModel = viewModel(
+                viewModelStoreOwner = categoryStoreOwner,
+                key = "category-detail-${categoryDetailName.lowercase()}",
+                factory = remember(repo, categoryDetailName) {
+                    CategoryDetailViewModel.Factory(repo = repo, categoryName = categoryDetailName)
+                },
+            )
+            val categoryState by categoryVm.uiState.collectAsStateWithLifecycle()
+            var categoryWasOnline by remember(categoryDetailName) { mutableStateOf(isOnline) }
+            LaunchedEffect(categoryDetailName, isOnline) {
+                if (shouldTriggerAutoReconnect(wasOnline = categoryWasOnline, isNowOnline = isOnline)) {
+                    categoryVm.onNetworkRestored()
+                }
+                categoryWasOnline = isOnline
+            }
+            val isCategoryFollowedNow = remember(homeState.followedCategories, categoryDetailName, categoryState.detail) {
+                isCategoryFollowed(
+                    homeState.followedCategories,
+                    categoryState.detail?.name?.ifBlank { categoryDetailName } ?: categoryDetailName,
+                )
+            }
+            CategoryDetailScreen(
+                state = categoryState,
+                isFollowingCategory = isCategoryFollowedNow,
+                localFavoriteLogins = homeState.localFavoriteLogins,
+                canToggleLocalChannelFollow = homeState.credentials == null,
+                previewController = feedPreviewController,
+                previewState = previewState,
+                autoplayPreviewEnabled = autoplayPreviewEnabled,
+                longPressPreviewEnabled = longPressPreviewEnabled,
+                bottomContentPadding = feedBottomContentPadding,
+                onFeedScrollDelta = onFeedScrollDelta,
+                onBack = { homeVm.clearBrowseCategory() },
+                onToggleFollowCategory = {
+                    homeVm.toggleFollowedCategory(categoryVm.toFollowedCategorySnapshot())
+                },
+                onSelectTab = categoryVm::selectTab,
+                onSelectSortOrder = categoryVm::selectSortOrder,
+                onApplyFilters = categoryVm::applyFilters,
+                onClearLanguageFilter = categoryVm::clearLanguageFilter,
+                onClearTagFilter = categoryVm::clearTagFilter,
+                onResetFilters = categoryVm::resetFilters,
+                onSelectClipPeriod = categoryVm::selectClipPeriod,
+                onRefresh = categoryVm::refresh,
+                onRetryDetail = categoryVm::retryDetail,
+                onRetryStreams = categoryVm::retryStreams,
+                onRetryVideos = categoryVm::retryVideos,
+                onRetryClips = categoryVm::retryClips,
+                onToggleFollowChannel = homeVm::toggleLocalFollow,
+                onOpenLiveChannel = openChannel,
+                onOpenChannelProfile = openChannelProfile,
+                onOpenVod = { video ->
+                    openVod(video.toChannelProfileUi(), video.toChannelVideoUi())
+                },
+                onOpenClip = { clip ->
+                    openClip(clip.toChannelProfileUi(), clip.toChannelClipUi())
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         val profileLogin = activeChannelProfileLogin
@@ -945,6 +1027,7 @@ private fun TwitchNitroRoot(
                 onSelectTab = { tab ->
                     revealBottomChrome()
                     activeChannelProfileLogin = null
+                    homeVm.clearBrowseCategory()
                     if (tab != MainNavTab.Browse && homeState.isSearchActive) {
                         homeVm.exitSearchMode()
                     }

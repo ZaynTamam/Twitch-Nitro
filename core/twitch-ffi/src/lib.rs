@@ -5,11 +5,12 @@ use std::time::Duration;
 use twitch_core::error::CoreError;
 use twitch_core::irc::{ChatAuth, ChatSessionHandle};
 use twitch_core::models::{
-    AuthSession, AuthUser, CategoryInfo, ChannelClip, ChannelPanel, ChannelProfile,
-    ChannelScheduleSegment, ChannelSearchItem, ChannelVideo, ChatBadge, ChatConnectionState,
-    ChatEvent, ChatMessage, ChatRoomState, ChatSegment, ClipPeriod, ClipQuality,
-    DeviceCodeChallenge, EmoteProvider, LiveChannel, PkceAuthRequest, ResolvedClip, ResolvedStream,
-    ResolvedVod, SearchSuggestionItem, SearchSuggestionKind, SearchSuggestions, StreamVariant,
+    AuthSession, AuthUser, CategoryClip, CategoryDetail, CategoryInfo, CategoryVideo, ChannelClip,
+    ChannelPanel, ChannelProfile, ChannelScheduleSegment, ChannelSearchItem, ChannelVideo,
+    ChatBadge, ChatConnectionState, ChatEvent, ChatMessage, ChatRoomState, ChatSegment, ClipPeriod,
+    ClipQuality, DeviceCodeChallenge, DirectoryStreamItem, EmoteProvider, LiveChannel,
+    PkceAuthRequest, ResolvedClip, ResolvedStream, ResolvedVod, SearchSuggestionItem,
+    SearchSuggestionKind, SearchSuggestions, StreamSortOrder, StreamVariant,
 };
 use twitch_core::TwitchCore;
 
@@ -172,6 +173,75 @@ pub struct FfiCategory {
     pub box_art_url: String,
     pub viewers_count: u64,
     pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum FfiStreamSortOrder {
+    Recommended,
+    ViewersDesc,
+    ViewersAsc,
+    RecentlyStarted,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiDirectoryStreamItem {
+    pub broadcaster_id: String,
+    pub broadcaster_login: String,
+    pub broadcaster_name: String,
+    pub title: String,
+    pub game_name: String,
+    pub viewer_count: u64,
+    pub thumbnail_url: String,
+    pub avatar_url: String,
+    pub started_at: String,
+    pub is_mature: bool,
+    pub is_partner: bool,
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiCategoryDetail {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub display_name: String,
+    pub box_art_url: String,
+    pub viewer_count: u64,
+    pub follower_count: Option<u64>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiCategoryVideo {
+    pub id: String,
+    pub title: String,
+    pub thumbnail_url: String,
+    pub length_seconds: u64,
+    pub view_count: u64,
+    pub created_at: String,
+    pub game_name: Option<String>,
+    pub url: String,
+    pub channel_login: String,
+    pub channel_display_name: String,
+    pub channel_avatar_url: String,
+    pub channel_is_partner: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiCategoryClip {
+    pub slug: String,
+    pub title: String,
+    pub thumbnail_url: String,
+    pub duration_seconds: u32,
+    pub view_count: u64,
+    pub created_at: String,
+    pub game_name: Option<String>,
+    pub curator_name: Option<String>,
+    pub url: String,
+    pub channel_login: String,
+    pub channel_display_name: String,
+    pub channel_avatar_url: String,
+    pub channel_is_partner: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -567,6 +637,70 @@ impl NitroClient {
         Ok(self.core.fetch_search_suggestions(&query, limit).await?.into())
     }
 
+    pub async fn fetch_public_top_streams_filtered(
+        &self,
+        sort: FfiStreamSortOrder,
+        languages: Vec<String>,
+        tag: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<FfiDirectoryStreamItem>, FfiError> {
+        let list = self
+            .core
+            .fetch_public_top_streams_filtered(sort.into(), &languages, tag.as_deref(), limit)
+            .await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn fetch_category_detail(
+        &self,
+        category_name: String,
+    ) -> Result<FfiCategoryDetail, FfiError> {
+        Ok(self.core.fetch_category_detail(&category_name).await?.into())
+    }
+
+    pub async fn fetch_category_streams_filtered(
+        &self,
+        category_name: String,
+        sort: FfiStreamSortOrder,
+        languages: Vec<String>,
+        tag: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<FfiDirectoryStreamItem>, FfiError> {
+        let list = self
+            .core
+            .fetch_category_streams_filtered(
+                &category_name,
+                sort.into(),
+                &languages,
+                tag.as_deref(),
+                limit,
+            )
+            .await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn fetch_category_videos(
+        &self,
+        category_name: String,
+        limit: u32,
+    ) -> Result<Vec<FfiCategoryVideo>, FfiError> {
+        let list = self.core.fetch_category_videos(&category_name, limit).await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn fetch_category_clips(
+        &self,
+        category_name: String,
+        period: FfiClipPeriod,
+        limit: u32,
+    ) -> Result<Vec<FfiCategoryClip>, FfiError> {
+        let list = self
+            .core
+            .fetch_category_clips(&category_name, period.into(), limit)
+            .await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
     pub async fn resolve_stream(
         &self,
         channel_login: String,
@@ -780,6 +914,90 @@ impl From<CategoryInfo> for FfiCategory {
             box_art_url: v.box_art_url,
             viewers_count: v.viewers_count,
             tags: v.tags,
+        }
+    }
+}
+
+impl From<FfiStreamSortOrder> for StreamSortOrder {
+    fn from(v: FfiStreamSortOrder) -> Self {
+        match v {
+            FfiStreamSortOrder::Recommended => Self::Recommended,
+            FfiStreamSortOrder::ViewersDesc => Self::ViewersDesc,
+            FfiStreamSortOrder::ViewersAsc => Self::ViewersAsc,
+            FfiStreamSortOrder::RecentlyStarted => Self::RecentlyStarted,
+        }
+    }
+}
+
+impl From<DirectoryStreamItem> for FfiDirectoryStreamItem {
+    fn from(v: DirectoryStreamItem) -> Self {
+        Self {
+            broadcaster_id: v.broadcaster_id,
+            broadcaster_login: v.broadcaster_login,
+            broadcaster_name: v.broadcaster_name,
+            title: v.title,
+            game_name: v.game_name,
+            viewer_count: v.viewer_count,
+            thumbnail_url: v.thumbnail_url,
+            avatar_url: v.avatar_url,
+            started_at: v.started_at,
+            is_mature: v.is_mature,
+            is_partner: v.is_partner,
+            language: v.language,
+        }
+    }
+}
+
+impl From<CategoryDetail> for FfiCategoryDetail {
+    fn from(v: CategoryDetail) -> Self {
+        Self {
+            id: v.id,
+            slug: v.slug,
+            name: v.name,
+            display_name: v.display_name,
+            box_art_url: v.box_art_url,
+            viewer_count: v.viewer_count,
+            follower_count: v.follower_count,
+            tags: v.tags,
+        }
+    }
+}
+
+impl From<CategoryVideo> for FfiCategoryVideo {
+    fn from(v: CategoryVideo) -> Self {
+        Self {
+            id: v.id,
+            title: v.title,
+            thumbnail_url: v.thumbnail_url,
+            length_seconds: v.length_seconds,
+            view_count: v.view_count,
+            created_at: v.created_at,
+            game_name: v.game_name,
+            url: v.url,
+            channel_login: v.channel_login,
+            channel_display_name: v.channel_display_name,
+            channel_avatar_url: v.channel_avatar_url,
+            channel_is_partner: v.channel_is_partner,
+        }
+    }
+}
+
+impl From<CategoryClip> for FfiCategoryClip {
+    fn from(v: CategoryClip) -> Self {
+        Self {
+            slug: v.slug,
+            title: v.title,
+            thumbnail_url: v.thumbnail_url,
+            duration_seconds: v.duration_seconds,
+            view_count: v.view_count,
+            created_at: v.created_at,
+            game_name: v.game_name,
+            curator_name: v.curator_name,
+            url: v.url,
+            channel_login: v.channel_login,
+            channel_display_name: v.channel_display_name,
+            channel_avatar_url: v.channel_avatar_url,
+            channel_is_partner: v.channel_is_partner,
         }
     }
 }

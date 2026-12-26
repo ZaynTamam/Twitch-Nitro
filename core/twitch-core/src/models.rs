@@ -99,6 +99,86 @@ pub struct CategoryInfo {
     pub tags: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum StreamSortOrder {
+    Recommended,
+    ViewersDesc,
+    ViewersAsc,
+    RecentlyStarted,
+}
+
+impl StreamSortOrder {
+    pub fn as_gql_enum(self) -> &'static str {
+        match self {
+            Self::Recommended => "RELEVANCE",
+            Self::ViewersDesc => "VIEWER_COUNT",
+            Self::ViewersAsc => "VIEWER_COUNT_ASC",
+            Self::RecentlyStarted => "RECENT",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DirectoryStreamItem {
+    pub broadcaster_id: String,
+    pub broadcaster_login: String,
+    pub broadcaster_name: String,
+    pub title: String,
+    pub game_name: String,
+    pub viewer_count: u64,
+    pub thumbnail_url: String,
+    pub avatar_url: String,
+    pub started_at: String,
+    pub is_mature: bool,
+    pub is_partner: bool,
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CategoryDetail {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub display_name: String,
+    pub box_art_url: String,
+    pub viewer_count: u64,
+    pub follower_count: Option<u64>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CategoryVideo {
+    pub id: String,
+    pub title: String,
+    pub thumbnail_url: String,
+    pub length_seconds: u64,
+    pub view_count: u64,
+    pub created_at: String,
+    pub game_name: Option<String>,
+    pub url: String,
+    pub channel_login: String,
+    pub channel_display_name: String,
+    pub channel_avatar_url: String,
+    pub channel_is_partner: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CategoryClip {
+    pub slug: String,
+    pub title: String,
+    pub thumbnail_url: String,
+    pub duration_seconds: u32,
+    pub view_count: u64,
+    pub created_at: String,
+    pub game_name: Option<String>,
+    pub curator_name: Option<String>,
+    pub url: String,
+    pub channel_login: String,
+    pub channel_display_name: String,
+    pub channel_avatar_url: String,
+    pub channel_is_partner: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChannelPanel {
     pub title: String,
