@@ -1,25 +1,38 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# Twitch NITRO
+# Twitch NITRO (`v1.0.0` — Local-First)
 
-Lightweight, native Android Twitch client built with a platform-agnostic Rust core (`twitch-core`), UniFFI `0.33.0`, Kotlin `2.5.0` / Jetpack Compose, Navigation 3, and AndroidX Media3 (`1.11.2`).
+Lightweight, native Android Twitch viewer built with a platform-agnostic **Rust core (`twitch-core`)**, **UniFFI**, **Kotlin / Jetpack Compose**, and **AndroidX Media3 (ExoPlayer)** — engineered for 120Hz fluidity, small APK size, and full usability without requiring a Twitch account.
+
+## Highlights (`v1.0.0` Local-First)
+
+- **Hybrid Rust + Native Android Architecture:** Heavy networking, GQL queries, M3U8 parsing, async Tokio IRC chat with bounded ring buffer (`400` messages/channel), and 7TV/BTTV/FFZ/Twitch emote tokenization run in pure Rust (`/core`) bridged via UniFFI (`arm64-v8a`, 16KB ELF page-aligned).
+- **Local-First Experience (No Login Required):** Watch live streams, VODs, and clips; follow channels and categories locally; browse directories; search with autocomplete; and back up or restore all local preferences and follows via JSON (Android Storage Access Framework). Optional OAuth 2.0 PKCE sign-in is supported with AES-256-GCM encrypted token storage.
+- **120Hz Motion & Adaptive Dark UI:** Persistent draggable player sheet (`Expanded <-> MiniPlayerBar`), predictive back gestures, *Liquid Glass* floating navigation pill, true **AMOLED `#000000`** mode, shimmer skeletons, and offline auto-reconnect banner.
+- **Native Media3 Video Player:** Live HLS, in-app **VOD** playback, and in-app **Clip** playback (with `24h` / `7d` / `30d` / `All` clip period filters), quality picker (separate Wi-Fi / cellular defaults + Audio Only), playback speed (`0.5x`–`2.0x` for VOD/Clip), aspect-ratio modes, brightness/volume gestures, screen lock, sleep timer, Picture-in-Picture (PiP), and background audio (`MediaSessionService`).
+- **Ad-Break UX & Smart Live Preview:**
+  - Strict HLS `#EXT-X-DATERANGE` SSAI ad detection with internal volume auto-ducking (`15%` / `Mute` / `Full`), an interactive 2-layer animated cat overlay (with hidden long-press badge dismiss and Reduce Motion support), and clean MiniPlayer/PiP handling.
+  - **Smart Live Preview** in feeds (`Off` / `Long-press` / `Wi-Fi only` / `Always`) with automatic static-thumbnail fallback when a pre-roll ad is detected to avoid purple ad flashes.
+- **Full Discovery & Channel Pages:**
+  - **Home** (`Following` / `Live` + quick category filter chips).
+  - **Browse** (`Categories` & `Live Channels` with sort/language/tag filters, **Local Category Follows** shelf, and full 3-tab **Category Detail** screen).
+  - **Search** with instant autocomplete, direct `Go to <login>` jump, and local **Recent Searches**.
+  - **5-Tab Channel Profile** (`Home`, `About`, `Clips`, `Videos`, `Schedule`).
+- **Maintenance & Reliability Tools:** Local **Backup/Restore JSON** (SAF), **Image Cache Manager**, local **Crash Log Exporter**, and channel **Deep Links** (`https://twitch.tv/<login>`).
+
+## Honest Limitations in `v1.0.0`
+
+- **Chat:** Local-first guest mode provides read-only live chat (with Twitch + 7TV + BTTV + FFZ emotes, `ROOMSTATE` indicators, timestamps, and font size settings). Emote picker, `@` autocomplete, threaded replies, `CLEARCHAT`/`CLEARMSG`, and official image chat badges are planned for `v1.1.0` (basic message sending requires optional OAuth PKCE sign-in).
+- **VOD Playback:** Synchronized **VOD Chat Replay** and **Resume Position (*Continue Watching*)** are not yet available in `v1.0.0` (planned for `v1.2.0`).
+- **Subscriber-Only Content:** Subscriber-only VODs/streams cannot be unlocked inside the app and provide a direct `"Open in browser"` action.
+- **Local-Only Lists:** Channel follows, category follows, and recent searches are stored locally on-device (portable via JSON Backup/Restore) and do not write back to Twitch servers.
 
 ## Architecture
 
-- **`/core/twitch-core`** — Pure Rust (zero Android/JNI dependencies, reusable for future desktop Tauri v2):
-  - OAuth 2.0 Authorization Code Grant with PKCE (S256, Public client — no `client_secret`)
-  - Twitch Helix API (profile, live following, search) + read-only public live directory
-  - Modular `StreamResolver` trait + `TwitchGqlStreamResolver` + `FallbackStreamResolver` + RFC 8216 M3U8 parser
-  - Async Tokio WebSocket IRC chat (`wss://irc-ws.chat.twitch.tv:443`) with bounded `RingBuffer` (`400` messages/channel) and coalesced event batching
-  - Emote tokenizer & async catalog for Twitch native, 7TV v3, BTTV v3, and FFZ v1
-- **`/core/twitch-ffi`** — Thin UniFFI `0.33.0` bridge (`arm64-v8a`, 16KB page-size aligned, `trim-paths = "object"`)
-- **`/core/twitch-cli`** — Headless terminal runner for verifying directory, stream resolver, and live IRC chat without Android UI
-- **`/android`** — Native Jetpack Compose Android client (`AGP 9.5.3`, `compileSdk 37.2`, `minSdk 26`, `targetSdk 36`):
-  - Encrypted token vault via Jetpack DataStore (`1.3.0`) + Android Keystore AES-256-GCM
-  - Chrome Custom Tabs PKCE sign-in (`twitchnitro://auth/callback`)
-  - Navigation 3 (`1.2.2` `NavDisplay`) + in-app `MiniPlayerBar`
-  - Media3 (`1.11.2`) behind `VideoPlayerEngine` interface using pure Compose `ContentFrame` + `MediaSessionService` background audio + Picture-in-Picture (PiP)
-  - 120Hz `LazyColumn` chat with inline static & animated emotes via Coil 3 (`3.7.0`) and smart auto-scroll
+- **`/core/twitch-core`** — Pure Rust, zero Android/JNI dependencies (reusable for future desktop clients)
+- **`/core/twitch-ffi`** — Thin UniFFI bridge (`arm64-v8a`, 16KB aligned)
+- **`/core/twitch-cli`** — Headless terminal runner for verifying directory, stream resolver, and IRC chat
+- **`/android`** — Native Kotlin + Jetpack Compose + Media3 Android app (`minSdk 26`, `targetSdk 36`)
 
 ## Quick Commands
 
@@ -40,4 +53,8 @@ cd android
 .\gradlew.bat testDebugUnitTest assembleDebug assembleRelease
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for detailed contracts and risk mitigations.
+## Documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Core data contracts, threading model, and technical decisions
+- [docs/ROADMAP_NEXT.md](docs/ROADMAP_NEXT.md) — Unified post-`v1.0.0` roadmap (`v1.1.0`–`v2.0.0`)
+- [CHANGELOG.md](CHANGELOG.md) — Release history
