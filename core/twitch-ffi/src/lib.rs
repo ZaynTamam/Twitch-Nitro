@@ -713,6 +713,13 @@ impl NitroClient {
             .into())
     }
 
+    pub async fn resolve_preview_stream(
+        &self,
+        login: String,
+    ) -> Result<FfiResolvedStream, FfiError> {
+        Ok(self.core.resolve_preview_stream(&login).await?.into())
+    }
+
     pub async fn resolve_vod_stream(&self, video_id: String) -> Result<FfiResolvedVod, FfiError> {
         Ok(self.core.resolve_vod_stream(&video_id).await?.into())
     }

@@ -3,6 +3,7 @@ package com.twitchnitro.app.player
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.media3.common.Player
+import com.twitchnitro.app.data.AdAudioMode
 import kotlinx.coroutines.flow.StateFlow
 
 enum class PlaybackContentKind {
@@ -80,6 +81,9 @@ data class PlayerPlaybackState(
     val activeTitle: String = "",
     val activeViewerCount: Long = 0L,
     val activeStartedAt: String = "",
+    val activeAdBreak: TwitchAdBreak? = null,
+    val adPlaybackEpochMs: Long = 0L,
+    val adAudioMode: AdAudioMode = AdAudioMode.DUCKED,
 ) {
     companion object {
         const val AUTO_QUALITY_ID = "auto"
@@ -143,6 +147,10 @@ interface VideoPlayerEngine {
     fun togglePlayPause()
     fun setMuted(muted: Boolean)
     fun toggleMute()
+    fun setAdAudioMode(mode: AdAudioMode)
+    fun refreshActiveAdState()
+    fun simulateDebugAdBreak(adBreak: TwitchAdBreak)
+    fun clearSimulatedDebugAdBreak()
     fun setSleepTimerMinutes(minutes: Int?)
     fun cancelSleepTimer()
     fun stop()

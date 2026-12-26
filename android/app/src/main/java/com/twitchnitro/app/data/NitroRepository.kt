@@ -339,6 +339,11 @@ class NitroRepository(context: Context) {
         appSettingsStore.setLivePreviewMode(mode)
     }
 
+    suspend fun setAdAudioMode(mode: AdAudioMode) = withContext(Dispatchers.IO) {
+        _appSettings.value = _appSettings.value.copy(adAudioMode = mode)
+        appSettingsStore.setAdAudioMode(mode)
+    }
+
     /**
      * Collects non-sensitive local state for JSON backup export.
      * Explicitly excludes SecureTokenStore (tokens, PKCE, Client ID).
@@ -616,6 +621,12 @@ class NitroRepository(context: Context) {
             } else {
                 client.resolveStream(channelLogin, null)
             }
+        }
+
+    suspend fun resolvePreviewStream(channelLogin: String): FfiResolvedStream =
+        withContext(Dispatchers.IO) {
+            // Feed preview never retries on transient failures and uses playerType="autoplay" / platform="android".
+            client.resolvePreviewStream(channelLogin)
         }
 
     suspend fun resolveVodStream(videoId: String): FfiResolvedVod =

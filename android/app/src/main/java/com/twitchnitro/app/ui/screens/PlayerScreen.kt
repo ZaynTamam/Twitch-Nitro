@@ -159,6 +159,7 @@ import com.twitchnitro.app.player.formatSleepTimerBadgeMinutes
 import com.twitchnitro.app.player.formatSleepTimerCountdown
 import com.twitchnitro.app.ui.components.ChannelAvatar
 import com.twitchnitro.app.ui.components.ChatPanel
+import com.twitchnitro.app.ui.components.CuteAdBreakOverlay
 import com.twitchnitro.app.ui.components.FloatingPillBottomMargin
 import com.twitchnitro.app.ui.components.FloatingPillHeight
 import com.twitchnitro.app.ui.components.FollowToggleButton
@@ -203,6 +204,7 @@ private data class VideoStageSlotParams(
     val isLandscape: Boolean,
     val isPipMode: Boolean,
     val showHud: Boolean,
+    val allowAdOverlay: Boolean,
     val isLocked: Boolean,
     val showUnlockPill: Boolean,
     val aspectMode: VideoAspectRatioMode,
@@ -253,6 +255,9 @@ fun PersistentPlayerOverlay(
     onToggleChatTimestamps: (Boolean) -> Unit = {},
     onToggleChatAnimateEmotes: (Boolean) -> Unit = {},
     onSelectSleepTimerMinutes: (Int?) -> Unit = {},
+    onPetAdCat: () -> Unit = {},
+    onCycleAdAudioMode: () -> Unit = {},
+    onDismissAdOverlay: () -> Unit = {},
 ) {
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -573,6 +578,25 @@ fun PersistentPlayerOverlay(
                     } else {
                         Media3VideoSurface(playerEngine = playerEngine, modifier = Modifier.fillMaxSize())
                     }
+                    val pipAd = params.state.activeAdBreak
+                    if (params.state.contentKind == PlaybackContentKind.Live &&
+                        pipAd != null &&
+                        !params.state.isAdOverlayDismissed
+                    ) {
+                        CuteAdBreakOverlay(
+                            adBreak = pipAd,
+                            remainingMs = params.state.adRemainingMs,
+                            progress = params.state.adProgress,
+                            adAudioMode = params.state.adAudioMode,
+                            petCount = params.state.adPetCount,
+                            isLocked = true,
+                            isPipMode = true,
+                            onPetCat = {},
+                            onCycleAudioMode = {},
+                            onDismissAdOverlay = {},
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             } else {
                 VideoStage(
@@ -580,6 +604,7 @@ fun PersistentPlayerOverlay(
                     playerEngine = playerEngine,
                     isLandscape = params.isLandscape,
                     showHud = params.showHud,
+                    allowAdOverlay = params.allowAdOverlay,
                     isLocked = params.isLocked,
                     showUnlockPill = params.showUnlockPill,
                     aspectMode = params.aspectMode,
@@ -587,6 +612,13 @@ fun PersistentPlayerOverlay(
                     gesturesEnabled = params.gesturesEnabled,
                     hudAlphaProvider = {
                         if (params.isLandscape) 1f else playerBodyAlpha(effectiveProgress())
+                    },
+                    adOverlayAlphaProvider = {
+                        if (params.isLandscape) {
+                            1f
+                        } else {
+                            ((effectiveProgress() - 0.15f) / 0.35f).coerceIn(0f, 1f)
+                        }
                     },
                     onStageTap = {
                         if (params.isLocked) {
@@ -638,6 +670,9 @@ fun PersistentPlayerOverlay(
                     onToggleFullscreen = onToggleFullscreen,
                     onEnterPip = onEnterPip,
                     onToggleSideChat = onToggleSideChat,
+                    onPetAdCat = onPetAdCat,
+                    onCycleAdAudioMode = onCycleAdAudioMode,
+                    onDismissAdOverlay = onDismissAdOverlay,
                     modifier = params.modifier,
                 )
             }
@@ -651,6 +686,7 @@ fun PersistentPlayerOverlay(
                 isLandscape = false,
                 isPipMode = true,
                 showHud = false,
+                allowAdOverlay = true,
                 isLocked = false,
                 showUnlockPill = false,
                 aspectMode = VideoAspectRatioMode.Fit,
@@ -675,6 +711,7 @@ fun PersistentPlayerOverlay(
                     isLandscape = true,
                     isPipMode = false,
                     showHud = showHud,
+                    allowAdOverlay = true,
                     isLocked = isLocked,
                     showUnlockPill = showUnlockPill,
                     aspectMode = aspectMode,
@@ -926,6 +963,14 @@ fun PersistentPlayerOverlay(
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                 )
+                            } else if (state.activeAdBreak != null) {
+                                Text(
+                                    text = "· Ad break",
+                                    color = NitroColors.TwitchPurpleActive,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
                             }
                         }
                         if (state.title.isNotBlank()) {
@@ -981,6 +1026,7 @@ fun PersistentPlayerOverlay(
                     isLandscape = false,
                     isPipMode = false,
                     showHud = showHud && isExpandedSettled,
+                    allowAdOverlay = isBodyMounted,
                     isLocked = isLocked,
                     showUnlockPill = showUnlockPill && isExpandedSettled,
                     aspectMode = aspectMode,
@@ -1080,12 +1126,14 @@ private fun VideoStage(
     playerEngine: VideoPlayerEngine,
     isLandscape: Boolean,
     showHud: Boolean,
+    allowAdOverlay: Boolean,
     isLocked: Boolean,
     showUnlockPill: Boolean,
     aspectMode: VideoAspectRatioMode,
     aspectToastLabel: String?,
     gesturesEnabled: Boolean = true,
     hudAlphaProvider: () -> Float = { 1f },
+    adOverlayAlphaProvider: () -> Float = { 1f },
     onStageTap: () -> Unit,
     onLockScreen: () -> Unit,
     onUnlockScreen: () -> Unit,
@@ -1110,6 +1158,9 @@ private fun VideoStage(
     onToggleFullscreen: () -> Unit,
     onEnterPip: () -> Unit,
     onToggleSideChat: () -> Unit,
+    onPetAdCat: () -> Unit,
+    onCycleAdAudioMode: () -> Unit,
+    onDismissAdOverlay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -1196,6 +1247,7 @@ private fun VideoStage(
                     var accum = 0.5f
                     var pinchZoom = 1f
                     var pinchCommitted = false
+                    var minimizeTotalY = 0f
                     val velocityTracker = VelocityTracker()
                     velocityTracker.addPosition(down.uptimeMillis, down.position)
 
@@ -1292,7 +1344,6 @@ private fun VideoStage(
                             }
 
                             val change = pressedChanges.first()
-                            velocityTracker.addPosition(change.uptimeMillis, change.position)
                             val dx = change.position.x - down.position.x
                             val dy = change.position.y - down.position.y
 
@@ -1373,6 +1424,11 @@ private fun VideoStage(
                                 }
                                 ActiveStageGesture.Minimize -> {
                                     val dragY = change.position.y - change.previousPosition.y
+                                    minimizeTotalY += dragY
+                                    velocityTracker.addPosition(
+                                        change.uptimeMillis,
+                                        Offset(change.position.x, down.position.y + minimizeTotalY),
+                                    )
                                     latestOnSheetDragDelta(dragY)
                                     change.consume()
                                 }
@@ -1392,7 +1448,13 @@ private fun VideoStage(
             },
     ) {
         val errorText = state.resolveError ?: state.playback.errorMessage
-        val isHudVisible = !isLocked && showHud && errorText == null
+        val activeLiveAd = if (state.contentKind == PlaybackContentKind.Live && allowAdOverlay && errorText == null) {
+            state.activeAdBreak
+        } else {
+            null
+        }
+        val isAdOverlayShown = activeLiveAd != null && !state.isAdOverlayDismissed
+        val isHudVisible = !isLocked && showHud && errorText == null && !isAdOverlayShown
         val startedAtEpochMs = remember(state.startedAt) { parseStartedAtEpochMs(state.startedAt) }
         var uptimeText by remember(startedAtEpochMs) {
             mutableStateOf(formatLiveUptime(startedAtEpochMs))
@@ -1596,6 +1658,25 @@ private fun VideoStage(
                     ),
                 )
             }
+        }
+
+        // Interactive cozy cat overlay during Live SSAI commercial breaks (Expanded/Landscape only)
+        if (activeLiveAd != null && !state.isAdOverlayDismissed) {
+            CuteAdBreakOverlay(
+                adBreak = activeLiveAd,
+                remainingMs = state.adRemainingMs,
+                progress = state.adProgress,
+                adAudioMode = state.adAudioMode,
+                petCount = state.adPetCount,
+                isLocked = isLocked,
+                isPipMode = false,
+                onPetCat = onPetAdCat,
+                onCycleAudioMode = onCycleAdAudioMode,
+                onDismissAdOverlay = onDismissAdOverlay,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = adOverlayAlphaProvider() },
+            )
         }
 
         // Minimalist bottom-center Unlock pill when Screen Lock is active

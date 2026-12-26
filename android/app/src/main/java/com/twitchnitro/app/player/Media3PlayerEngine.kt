@@ -1,7 +1,10 @@
 package com.twitchnitro.app.player
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
+import com.twitchnitro.app.data.AdAudioMode
 import com.twitchnitro.app.perf.StartupProfiler
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -10,6 +13,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -25,11 +29,31 @@ import kotlinx.coroutines.flow.update
 class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
 
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val httpDataSourceFactory = DefaultHttpDataSource.Factory()
         .setUserAgent("TwitchNitro/0.1 (Android; Media3)")
         .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(10_000)
         .setReadTimeoutMs(15_000)
+
+    private val adBreaksLock = Any()
+    private var knownAdBreaks: List<TwitchAdBreak> = emptyList()
+    private var simulatedDebugAdBreak: TwitchAdBreak? = null
+    private val timelineWindow = Timeline.Window()
+
+    // Dedicated main-player-only HLS playlist parser factory (never shared with FeedPreviewController).
+    private val mainAdPlaylistParserFactory = AdDetectingHlsPlaylistParserFactory { playlistText ->
+        val parsed = TwitchHlsAdParser.parseAdBreaks(playlistText)
+        if (parsed.isNotEmpty()) {
+            synchronized(adBreaksLock) {
+                knownAdBreaks = TwitchHlsAdParser.mergeAdBreaks(
+                    existing = knownAdBreaks,
+                    incoming = parsed,
+                )
+            }
+        }
+        mainHandler.post { evaluateActiveAdBreak() }
+    }
 
     private var exoPlayer: ExoPlayer? = null
 
@@ -95,15 +119,23 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
                     isPlaybackEnded = if (isPlaying) false else it.isPlaybackEnded,
                 )
             }
+            evaluateActiveAdBreak()
+        }
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            evaluateActiveAdBreak()
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            clearAdTrackingInternal(restoreVolume = true)
             _state.update {
                 it.copy(
                     hasActiveMedia = false,
                     isBuffering = false,
                     isPlaying = false,
                     isPlaybackEnded = false,
+                    activeAdBreak = null,
+                    adPlaybackEpochMs = 0L,
                     errorMessage = error.localizedMessage ?: "Playback failed",
                 )
             }
@@ -133,7 +165,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
             )
             .setHandleAudioBecomingNoisy(true)
             .build()
-        created.volume = if (_state.value.isMuted) 0f else 1f
+        created.volume = computeEffectiveVolume(_state.value.isMuted, _state.value.activeAdBreak != null, _state.value.adAudioMode)
         created.addListener(listener)
         exoPlayer = created
         _state.update { it.copy(playerGeneration = it.playerGeneration + 1) }
@@ -156,6 +188,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
         currentChannelLogin = channelLogin
         currentTitle = title
         currentMasterUrl = masterPlaylistUrl
+        clearAdTrackingInternal(restoreVolume = true)
 
         val targetUrl = initialQuality?.url ?: masterPlaylistUrl
         val targetId = initialQuality?.id ?: PlayerPlaybackState.AUTO_QUALITY_ID
@@ -182,6 +215,8 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
                 durationMs = 0L,
                 bufferedPositionMs = 0L,
                 playbackSpeed = nextSpeed,
+                activeAdBreak = null,
+                adPlaybackEpochMs = 0L,
                 errorMessage = null,
             )
         }
@@ -211,6 +246,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
         currentChannelLogin = channelLogin
         currentTitle = title
         currentMasterUrl = masterPlaylistUrl
+        clearAdTrackingInternal(restoreVolume = true)
 
         val targetUrl = initialQuality?.url ?: masterPlaylistUrl
         val targetId = initialQuality?.id ?: PlayerPlaybackState.AUTO_QUALITY_ID
@@ -237,6 +273,8 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
                 durationMs = durationHintMs.coerceAtLeast(0L),
                 bufferedPositionMs = 0L,
                 playbackSpeed = nextSpeed,
+                activeAdBreak = null,
+                adPlaybackEpochMs = 0L,
                 errorMessage = null,
             )
         }
@@ -266,6 +304,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
         currentTitle = title
         currentMasterUrl = initialQuality.url
         currentSelectedUrl = initialQuality.url
+        clearAdTrackingInternal(restoreVolume = true)
 
         val nextSpeed = resolvePlaybackSpeedForContentKind(PlaybackContentKind.Clip, _state.value.playbackSpeed)
         _state.update {
@@ -288,6 +327,8 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
                 durationMs = durationHintMs.coerceAtLeast(0L),
                 bufferedPositionMs = 0L,
                 playbackSpeed = nextSpeed,
+                activeAdBreak = null,
+                adPlaybackEpochMs = 0L,
                 errorMessage = null,
             )
         }
@@ -469,9 +510,12 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
             )
         }
 
-        val hlsSource = HlsMediaSource.Factory(httpDataSourceFactory)
+        val hlsFactory = HlsMediaSource.Factory(httpDataSourceFactory)
             .setAllowChunklessPreparation(true)
-            .createMediaSource(builder.build())
+        if (isLive) {
+            hlsFactory.setPlaylistParserFactory(mainAdPlaylistParserFactory)
+        }
+        val hlsSource = hlsFactory.createMediaSource(builder.build())
 
         player.setPlaybackParameters(PlaybackParameters(playbackSpeed))
         if (startPositionMs != C.TIME_UNSET && startPositionMs > 0L) {
@@ -535,12 +579,142 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
     }
 
     override fun setMuted(muted: Boolean) {
-        exoPlayer?.volume = if (muted) 0f else 1f
+        val snapshot = _state.value
+        exoPlayer?.volume = computeEffectiveVolume(
+            isUserMuted = muted,
+            isAdActive = snapshot.activeAdBreak != null && currentContentKind == PlaybackContentKind.Live,
+            adAudioMode = snapshot.adAudioMode,
+        )
         _state.update { it.copy(isMuted = muted) }
     }
 
     override fun toggleMute() {
         setMuted(!_state.value.isMuted)
+    }
+
+    override fun setAdAudioMode(mode: AdAudioMode) {
+        val snapshot = _state.value
+        _state.update { it.copy(adAudioMode = mode) }
+        exoPlayer?.volume = computeEffectiveVolume(
+            isUserMuted = snapshot.isMuted,
+            isAdActive = snapshot.activeAdBreak != null && currentContentKind == PlaybackContentKind.Live,
+            adAudioMode = mode,
+        )
+    }
+
+    override fun refreshActiveAdState() {
+        evaluateActiveAdBreak()
+    }
+
+    override fun simulateDebugAdBreak(adBreak: TwitchAdBreak) {
+        if (currentContentKind != PlaybackContentKind.Live || currentChannelLogin.isBlank()) return
+        synchronized(adBreaksLock) {
+            simulatedDebugAdBreak = adBreak
+        }
+        mainHandler.post { evaluateActiveAdBreak() }
+    }
+
+    override fun clearSimulatedDebugAdBreak() {
+        synchronized(adBreaksLock) {
+            simulatedDebugAdBreak = null
+        }
+        mainHandler.post { evaluateActiveAdBreak() }
+    }
+
+    private fun evaluateActiveAdBreak() {
+        if (currentContentKind != PlaybackContentKind.Live || currentChannelLogin.isBlank()) {
+            clearAdTrackingInternal(restoreVolume = true)
+            if (_state.value.activeAdBreak != null) {
+                _state.update { it.copy(activeAdBreak = null, adPlaybackEpochMs = 0L) }
+            }
+            return
+        }
+
+        val sim = synchronized(adBreaksLock) { simulatedDebugAdBreak }
+        var matchedAd: TwitchAdBreak? = null
+        var playbackEpochMs = 0L
+
+        if (sim != null) {
+            val now = System.currentTimeMillis()
+            if (sim.isActiveAt(now)) {
+                matchedAd = sim
+                playbackEpochMs = now
+            } else {
+                synchronized(adBreaksLock) {
+                    if (simulatedDebugAdBreak?.id == sim.id) {
+                        simulatedDebugAdBreak = null
+                    }
+                }
+            }
+        }
+
+        if (matchedAd == null) {
+            val player = exoPlayer
+            val timeline = player?.currentTimeline
+            if (player != null && timeline != null && !timeline.isEmpty) {
+                val windowIndex = player.currentMediaItemIndex
+                if (windowIndex in 0 until timeline.windowCount) {
+                    timeline.getWindow(windowIndex, timelineWindow)
+                    val windowStart = timelineWindow.windowStartTimeMs
+                    if (windowStart != C.TIME_UNSET && windowStart > 0L) {
+                        val posMs = player.currentPosition.coerceAtLeast(0L)
+                        playbackEpochMs = windowStart + posMs
+                        val activeCandidate = synchronized(adBreaksLock) {
+                            knownAdBreaks = TwitchHlsAdParser.pruneExpiredAds(
+                                ads = knownAdBreaks,
+                                nowEpochMs = playbackEpochMs,
+                            )
+                            TwitchHlsAdParser.findActiveAdBreak(knownAdBreaks, playbackEpochMs)
+                        }
+                        matchedAd = activeCandidate
+                    }
+                }
+            }
+        }
+
+        val snapshot = _state.value
+        val desiredVolume = computeEffectiveVolume(
+            isUserMuted = snapshot.isMuted,
+            isAdActive = matchedAd != null,
+            adAudioMode = snapshot.adAudioMode,
+        )
+        exoPlayer?.let { player ->
+            if (kotlin.math.abs(player.volume - desiredVolume) > 0.001f) {
+                player.volume = desiredVolume
+            }
+        }
+
+        if (snapshot.activeAdBreak != matchedAd ||
+            (matchedAd != null && snapshot.adPlaybackEpochMs != playbackEpochMs) ||
+            (matchedAd == null && snapshot.adPlaybackEpochMs != 0L)
+        ) {
+            _state.update {
+                it.copy(
+                    activeAdBreak = matchedAd,
+                    adPlaybackEpochMs = if (matchedAd != null) playbackEpochMs else 0L,
+                )
+            }
+        }
+    }
+
+    private fun clearAdTrackingInternal(restoreVolume: Boolean) {
+        synchronized(adBreaksLock) {
+            knownAdBreaks = emptyList()
+            simulatedDebugAdBreak = null
+        }
+        if (restoreVolume) {
+            val userMuted = _state.value.isMuted
+            exoPlayer?.volume = if (userMuted) 0f else 1f
+        }
+    }
+
+    private fun computeEffectiveVolume(
+        isUserMuted: Boolean,
+        isAdActive: Boolean,
+        adAudioMode: AdAudioMode,
+    ): Float {
+        if (isUserMuted) return 0f
+        return if (isAdActive) adAudioMode.volumeFloat else 1f
     }
 
     override fun setSleepTimerMinutes(minutes: Int?) {
@@ -563,6 +737,7 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
 
     override fun release() {
         sleepTimer.cancel()
+        clearAdTrackingInternal(restoreVolume = false)
         val player = exoPlayer
         exoPlayer = null
         if (player != null) {
@@ -597,12 +772,15 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
                 activeTitle = "",
                 activeViewerCount = 0L,
                 activeStartedAt = "",
+                activeAdBreak = null,
+                adPlaybackEpochMs = 0L,
                 errorMessage = null,
             )
         }
     }
 
     private fun resetMetadataToStopped() {
+        clearAdTrackingInternal(restoreVolume = true)
         currentContentKind = PlaybackContentKind.Live
         currentMediaId = ""
         currentChannelLogin = ""
@@ -630,6 +808,8 @@ class Media3PlayerEngine(context: Context) : VideoPlayerEngine {
                 activeTitle = "",
                 activeViewerCount = 0L,
                 activeStartedAt = "",
+                activeAdBreak = null,
+                adPlaybackEpochMs = 0L,
                 errorMessage = null,
             )
         }

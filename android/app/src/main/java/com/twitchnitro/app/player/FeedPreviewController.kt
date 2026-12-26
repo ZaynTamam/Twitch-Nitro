@@ -1,6 +1,8 @@
 package com.twitchnitro.app.player
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.foundation.lazy.LazyListState
@@ -125,7 +127,7 @@ fun selectDominantVisibleCardKey(
 }
 
 internal fun selectLowBandwidthPreviewUrl(resolved: FfiResolvedStream): String {
-    val lowVideoVariants = resolved.variants.filter { !it.isAudioOnly && it.height in 1u..360u }
+    val lowVideoVariants = resolved.variants.filter { !it.isAudioOnly && it.height in 1u..480u }
     val preferred = lowVideoVariants.maxByOrNull { it.height }
     return preferred?.url?.takeIf { it.isNotBlank() } ?: resolved.masterPlaylistUrl
 }
@@ -134,7 +136,10 @@ internal fun selectLowBandwidthPreviewUrl(resolved: FfiResolvedStream): String {
  * Isolated single-instance preview ExoPlayer controller:
  * - Completely separate from Media3PlayerEngine and PlaybackService.
  * - Never requests audio focus (`handleAudioFocus = false`), audio track disabled at decoder level.
- * - Caps video resolution <= 640x360 with compact buffers and 25s idle auto-stop.
+ * - Caps video resolution <= 854x480 with compact buffers and 25s idle auto-stop.
+ * - Uses its own isolated `HlsPlaylistParserFactory` to inspect live playlists for SSAI ads:
+ *   holds the static JPEG thumbnail until BOTH first frame renders AND the first media playlist
+ *   passes `!hasActiveAd(...)`; immediately falls back to static JPEG if an active ad is detected.
  * - Caches resolved HLS preview URLs in memory (60s TTL, max 10 entries).
  */
 @Stable
@@ -149,6 +154,7 @@ class FeedPreviewController(
     )
 
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val httpDataSourceFactory = DefaultHttpDataSource.Factory()
@@ -163,13 +169,22 @@ class FeedPreviewController(
     private var resolveJob: Job? = null
     private var idleTimeoutJob: Job? = null
 
+    @Volatile
+    private var activeSessionToken: Long = 0L
+    private var hasRenderedFirstFrame: Boolean = false
+    private var hasVerifiedFirstPlaylist: Boolean = false
+    private var adDetected: Boolean = false
+
     private val _state = MutableStateFlow(FeedPreviewState())
     val state: StateFlow<FeedPreviewState> = _state.asStateFlow()
 
     private val listener = object : Player.Listener {
         override fun onRenderedFirstFrame() {
-            if (_state.value.activeLogin != null) {
-                _state.update { it.copy(isRenderingFirstFrame = true) }
+            if (_state.value.activeLogin != null && !adDetected) {
+                hasRenderedFirstFrame = true
+                if (hasVerifiedFirstPlaylist) {
+                    _state.update { it.copy(isRenderingFirstFrame = true) }
+                }
             }
         }
 
@@ -209,7 +224,7 @@ class FeedPreviewController(
             .build()
         created.trackSelectionParameters = created.trackSelectionParameters
             .buildUpon()
-            .setMaxVideoSize(640, 360)
+            .setMaxVideoSize(854, 480)
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
             .build()
         created.volume = 0f
@@ -237,6 +252,10 @@ class FeedPreviewController(
 
         resolveJob?.cancel()
         idleTimeoutJob?.cancel()
+        val sessionToken = ++activeSessionToken
+        hasRenderedFirstFrame = false
+        hasVerifiedFirstPlaylist = false
+        adDetected = false
         exoPlayer?.let { player ->
             player.stop()
             player.clearMediaItems()
@@ -253,11 +272,13 @@ class FeedPreviewController(
         resolveJob = scope.launch {
             val cachedUrl = getCachedUrl(normalized)
             val streamUrl = cachedUrl ?: suspendRunCatching {
-                val resolved = repo.resolveStream(normalized, allowNetworkRetry = false)
+                val resolved = repo.resolvePreviewStream(normalized)
                 selectLowBandwidthPreviewUrl(resolved)
             }.getOrNull()
 
-            if (!isActive || _state.value.activeLogin != normalized) return@launch
+            if (!isActive || activeSessionToken != sessionToken || _state.value.activeLogin != normalized) {
+                return@launch
+            }
             if (streamUrl.isNullOrBlank()) {
                 stop()
                 return@launch
@@ -266,7 +287,7 @@ class FeedPreviewController(
                 putCachedUrl(normalized, streamUrl)
             }
 
-            preparePreviewHls(streamUrl)
+            preparePreviewHls(streamUrl, sessionToken, normalized)
             restartIdleTimeout(normalized)
         }
     }
@@ -288,6 +309,10 @@ class FeedPreviewController(
     }
 
     fun stop() {
+        activeSessionToken += 1L
+        hasRenderedFirstFrame = false
+        hasVerifiedFirstPlaylist = false
+        adDetected = false
         resolveJob?.cancel()
         resolveJob = null
         idleTimeoutJob?.cancel()
@@ -325,7 +350,7 @@ class FeedPreviewController(
         }
     }
 
-    private fun preparePreviewHls(url: String) {
+    private fun preparePreviewHls(url: String, sessionToken: Long, login: String) {
         val player = ensurePlayer()
         val mediaItem = MediaItem.Builder()
             .setUri(url)
@@ -335,12 +360,45 @@ class FeedPreviewController(
                     .build(),
             )
             .build()
+        // Dedicated isolated parser factory per preview session; never touches Media3PlayerEngine.
+        val previewParserFactory = AdDetectingHlsPlaylistParserFactory { playlistText ->
+            if (activeSessionToken != sessionToken) return@AdDetectingHlsPlaylistParserFactory
+            val activeAd = TwitchHlsAdParser.hasActiveAd(playlistText)
+            mainHandler.post {
+                handlePreviewPlaylistCheck(
+                    sessionToken = sessionToken,
+                    login = login,
+                    hasActiveAd = activeAd,
+                )
+            }
+        }
         val hlsSource = HlsMediaSource.Factory(httpDataSourceFactory)
+            .setPlaylistParserFactory(previewParserFactory)
             .setAllowChunklessPreparation(true)
             .createMediaSource(mediaItem)
         player.setMediaSource(hlsSource)
         player.prepare()
         player.playWhenReady = true
+    }
+
+    private fun handlePreviewPlaylistCheck(
+        sessionToken: Long,
+        login: String,
+        hasActiveAd: Boolean,
+    ) {
+        if (activeSessionToken != sessionToken || _state.value.activeLogin != login) return
+        if (hasActiveAd) {
+            adDetected = true
+            hasVerifiedFirstPlaylist = false
+            urlCache.remove(login)
+            // Stop preview immediately and keep the static JPEG thumbnail visible.
+            stop()
+            return
+        }
+        hasVerifiedFirstPlaylist = true
+        if (hasRenderedFirstFrame && !adDetected) {
+            _state.update { it.copy(isRenderingFirstFrame = true) }
+        }
     }
 
     private fun restartIdleTimeout(expectedLogin: String) {

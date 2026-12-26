@@ -319,6 +319,13 @@ impl TwitchCore {
             .await
     }
 
+    pub async fn resolve_preview_stream(
+        &self,
+        channel_login: &str,
+    ) -> Result<ResolvedStream, CoreError> {
+        resolver::resolve_preview_stream(&self.http, self.resolver.as_ref(), channel_login).await
+    }
+
     pub async fn resolve_vod_stream(&self, video_id: &str) -> Result<ResolvedVod, CoreError> {
         resolver::resolve_vod_stream(&self.http, video_id).await
     }
