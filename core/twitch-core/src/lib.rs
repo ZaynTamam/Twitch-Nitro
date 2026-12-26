@@ -17,9 +17,10 @@ use crate::emotes::{fetch_global_emotes, EmoteCatalog};
 use crate::error::CoreError;
 use crate::irc::{ChatAuth, ChatSessionHandle};
 use crate::models::{
-    AuthSession, AuthUser, CategoryInfo, ChannelClip, ChannelProfile, ChannelScheduleSegment,
-    ChannelSearchItem, ChannelVideo, ClipPeriod, DeviceCodeChallenge, LiveChannel, PkceAuthRequest,
-    ResolvedClip, ResolvedStream, ResolvedVod, SearchSuggestions,
+    AuthSession, AuthUser, CategoryClip, CategoryDetail, CategoryInfo, CategoryVideo, ChannelClip,
+    ChannelProfile, ChannelScheduleSegment, ChannelSearchItem, ChannelVideo, ClipPeriod,
+    DeviceCodeChallenge, DirectoryStreamItem, LiveChannel, PkceAuthRequest, ResolvedClip,
+    ResolvedStream, ResolvedVod, SearchSuggestions, StreamSortOrder,
 };
 use crate::resolver::{FallbackStreamResolver, StreamResolver};
 use crate::ring_buffer::DEFAULT_CHAT_CAPACITY;
@@ -258,6 +259,54 @@ impl TwitchCore {
         limit: u32,
     ) -> Result<SearchSuggestions, CoreError> {
         helix::get_search_suggestions(&self.http, query, limit).await
+    }
+
+    pub async fn fetch_public_top_streams_filtered(
+        &self,
+        sort: StreamSortOrder,
+        languages: &[String],
+        tag: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<DirectoryStreamItem>, CoreError> {
+        self.ensure_global_emotes_prefetched();
+        helix::get_public_top_streams_filtered(&self.http, sort, languages, tag, limit).await
+    }
+
+    pub async fn fetch_category_detail(
+        &self,
+        category_name: &str,
+    ) -> Result<CategoryDetail, CoreError> {
+        helix::get_category_detail(&self.http, category_name).await
+    }
+
+    pub async fn fetch_category_streams_filtered(
+        &self,
+        category_name: &str,
+        sort: StreamSortOrder,
+        languages: &[String],
+        tag: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<DirectoryStreamItem>, CoreError> {
+        self.ensure_global_emotes_prefetched();
+        helix::get_category_streams_filtered(&self.http, category_name, sort, languages, tag, limit)
+            .await
+    }
+
+    pub async fn fetch_category_videos(
+        &self,
+        category_name: &str,
+        limit: u32,
+    ) -> Result<Vec<CategoryVideo>, CoreError> {
+        helix::get_category_videos(&self.http, category_name, limit).await
+    }
+
+    pub async fn fetch_category_clips(
+        &self,
+        category_name: &str,
+        period: ClipPeriod,
+        limit: u32,
+    ) -> Result<Vec<CategoryClip>, CoreError> {
+        helix::get_category_clips(&self.http, category_name, period, limit).await
     }
 
     pub async fn resolve_stream(

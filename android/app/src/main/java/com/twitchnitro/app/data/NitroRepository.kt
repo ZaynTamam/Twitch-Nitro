@@ -20,6 +20,9 @@ import kotlinx.coroutines.withContext
 import uniffi.twitch_ffi.CoreHealth
 import uniffi.twitch_ffi.FfiAuthSession
 import uniffi.twitch_ffi.FfiCategory
+import uniffi.twitch_ffi.FfiCategoryClip
+import uniffi.twitch_ffi.FfiCategoryDetail
+import uniffi.twitch_ffi.FfiCategoryVideo
 import uniffi.twitch_ffi.FfiChannelClip
 import uniffi.twitch_ffi.FfiChannelProfile
 import uniffi.twitch_ffi.FfiChannelScheduleSegment
@@ -27,6 +30,7 @@ import uniffi.twitch_ffi.FfiChannelSearchItem
 import uniffi.twitch_ffi.FfiChannelVideo
 import uniffi.twitch_ffi.FfiChatSession
 import uniffi.twitch_ffi.FfiClipPeriod
+import uniffi.twitch_ffi.FfiDirectoryStreamItem
 import uniffi.twitch_ffi.FfiException
 import uniffi.twitch_ffi.FfiLiveChannel
 import uniffi.twitch_ffi.FfiPkceAuthRequest
@@ -34,6 +38,7 @@ import uniffi.twitch_ffi.FfiResolvedClip
 import uniffi.twitch_ffi.FfiResolvedStream
 import uniffi.twitch_ffi.FfiResolvedVod
 import uniffi.twitch_ffi.FfiSearchSuggestions
+import uniffi.twitch_ffi.FfiStreamSortOrder
 import uniffi.twitch_ffi.NitroClient
 import uniffi.twitch_ffi.pingCore
 
@@ -45,6 +50,9 @@ class NitroRepository(context: Context) {
     private val localFollowStore: LocalFollowStore by lazy { LocalFollowStore(appContext) }
     private val chatSettingsStore: ChatSettingsStore by lazy { ChatSettingsStore(appContext) }
     private val searchHistoryStore: SearchHistoryStore by lazy { SearchHistoryStore(appContext) }
+    private val localCategoryFollowStore: LocalCategoryFollowStore by lazy {
+        LocalCategoryFollowStore(appContext)
+    }
     private val client: NitroClient by lazy {
         val t0 = SystemClock.elapsedRealtime()
         try {
@@ -74,10 +82,14 @@ class NitroRepository(context: Context) {
     private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
     val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
 
+    private val _followedCategories = MutableStateFlow<List<FollowedCategory>>(emptyList())
+    val followedCategories: StateFlow<List<FollowedCategory>> = _followedCategories.asStateFlow()
+
     private val initialAppSettingsDeferred = CompletableDeferred<AppSettings>()
     private val secondaryStoresStarted = AtomicBoolean(false)
     private val chatStoreStarted = AtomicBoolean(false)
     private val searchHistoryLoaded = AtomicBoolean(false)
+    private val categoryFollowsLoaded = AtomicBoolean(false)
     private val prewarmStarted = AtomicBoolean(false)
 
     @Volatile
@@ -174,6 +186,24 @@ class NitroRepository(context: Context) {
         searchHistoryLoaded.set(true)
         _recentSearches.value = emptyList()
     }
+
+    /** Lazily loads followed categories on Dispatchers.IO only when Browse or CategoryDetail is opened. */
+    fun ensureCategoryFollowsLoaded() {
+        if (!categoryFollowsLoaded.compareAndSet(false, true)) return
+        scope.launch {
+            val loaded = suspendRunCatching { localCategoryFollowStore.loadInitial() }
+                .getOrDefault(emptyList())
+            _followedCategories.value = loaded
+        }
+    }
+
+    suspend fun toggleFollowedCategory(category: FollowedCategory): Boolean =
+        withContext(Dispatchers.IO) {
+            val (updated, isNowFollowing) = localCategoryFollowStore.toggleFollow(category)
+            categoryFollowsLoaded.set(true)
+            _followedCategories.value = updated
+            isNowFollowing
+        }
 
     fun pingBridge(): CoreHealth = pingCore("android-compose")
 
@@ -479,6 +509,59 @@ class NitroRepository(context: Context) {
             }
             retryOnTransientNetwork(isOnline = ::isOnline) {
                 client.fetchSearchSuggestions(trimmed, limit)
+            }
+        }
+
+    suspend fun fetchPublicTopStreamsFiltered(
+        sort: FfiStreamSortOrder,
+        languages: List<String> = emptyList(),
+        tag: String? = null,
+        limit: UInt = 30u,
+    ): List<FfiDirectoryStreamItem> =
+        withContext(Dispatchers.IO) {
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.fetchPublicTopStreamsFiltered(sort, languages, tag, limit)
+            }
+        }
+
+    suspend fun fetchCategoryDetail(categoryName: String): FfiCategoryDetail =
+        withContext(Dispatchers.IO) {
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.fetchCategoryDetail(categoryName.trim())
+            }
+        }
+
+    suspend fun fetchCategoryStreamsFiltered(
+        categoryName: String,
+        sort: FfiStreamSortOrder,
+        languages: List<String> = emptyList(),
+        tag: String? = null,
+        limit: UInt = 30u,
+    ): List<FfiDirectoryStreamItem> =
+        withContext(Dispatchers.IO) {
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.fetchCategoryStreamsFiltered(categoryName.trim(), sort, languages, tag, limit)
+            }
+        }
+
+    suspend fun fetchCategoryVideos(
+        categoryName: String,
+        limit: UInt = 20u,
+    ): List<FfiCategoryVideo> =
+        withContext(Dispatchers.IO) {
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.fetchCategoryVideos(categoryName.trim(), limit)
+            }
+        }
+
+    suspend fun fetchCategoryClips(
+        categoryName: String,
+        period: FfiClipPeriod,
+        limit: UInt = 20u,
+    ): List<FfiCategoryClip> =
+        withContext(Dispatchers.IO) {
+            retryOnTransientNetwork(isOnline = ::isOnline) {
+                client.fetchCategoryClips(categoryName.trim(), period, limit)
             }
         }
 
