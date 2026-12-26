@@ -20,7 +20,7 @@
 
 <br />
 
-Kalau kamu cuma pengin buka Twitch di HP Android, langsung nonton stream, dan baca chat tanpa terasa berat, Twitch NITRO dibuat untuk itu.
+Kalau kamu cuma pengin buka Twitch di HP Android, langsung nonton stream, dan baca chat tanpa terasa berat, Twitch NITRO dibuat untuk itu — dibangun ulang dari nol dengan **core 100% Rust** dan **UI native Kotlin**.
 
 ## Kenapa beda dari yang biasa
 
@@ -28,7 +28,13 @@ Kalau kamu cuma pengin buka Twitch di HP Android, langsung nonton stream, dan ba
 Begitu dibuka, langsung masuk ke daftar stream live. Tidak ada Stories, tidak ada tab kreator, tidak ada feed klip vertikal ala TikTok, dan tidak ada banner promo yang mengganggu layar.
 
 ### 2. Fokus kencang dan ringan
-Ukuran Twitch NITRO cuma **7.42 MiB** dan tetap nyaman di dalam batas frame layar 120Hz. Ini perbandingan nyata keduanya saat diukur langsung di HP yang sama:
+Twitch NITRO dibangun ulang dari nol dengan **engine 100% Rust** (menangani jaringan, resolusi stream, chat IRC live, dan emote) yang dipadukan dengan **UI native Kotlin (Jetpack Compose)**. Arsitektur inilah yang langsung menghasilkan keunggulan performanya:
+
+- **Bebas beban runtime berat:** Tanpa WebView, tanpa jembatan JavaScript, dan tanpa tumpukan SDK besar — membuat ukuran APK tetap ringkas di **7.42 MiB** dengan cold start **211 ms**.
+- **RAM irit tanpa jeda GC di core:** Rust mengelola memori secara native tanpa lonjakan *garbage collection* JVM, menjaga pemakaian RAM di halaman Home tetap di **122 MiB** (4x lebih irit) walau stream dan chat berjalan terus-menerus.
+- **UI thread mulus di 120Hz:** Karena seluruh kerja berat jaringan, parsing, dan buffer chat ditangani Rust di belakang layar, Kotlin bisa fokus penuh menggambar antarmuka — menjaga scroll tetap di **7 ms p95** (nyaman di dalam batas 8.3 ms layar 120Hz).
+
+Ini perbandingan nyata keduanya saat diukur langsung di HP yang sama:
 
 | | Twitch NITRO (`v1.0.0`) | Twitch resmi (`v32.5.0`) |
 | :--- | :--- | :--- |
@@ -43,7 +49,7 @@ Ukuran Twitch NITRO cuma **7.42 MiB** dan tetap nyaman di dalam batas frame laya
 | **Hitam AMOLED asli (`#000000`)** | Ada | Abu-abu gelap |
 | **Saat jeda iklan** | Suara iklan dikecilkan otomatis + animasi kucing santai | Layar iklan biasa & volume penuh |
 
-<sub>*Diukur secara read-only di HP yang sama, Xiaomi 2511FPC34G (Android 16 / HyperOS, 120Hz): 3x cold launch per aplikasi (`Displayed`), `dumpsys meminfo` (`TOTAL PSS`) saat idle di Home, dan 3x scroll Home (`dumpsys gfxinfo`: `1,052` frame di Twitch NITRO, `946` frame di Twitch resmi). Twitch NITRO juga memuat feed live siap tonton (`Fully drawn`) dalam median **654 ms** (`596-853 ms`).*</sub>
+<sub>*Diukur secara read-only di HP yang sama, Xiaomi Poco X8 Pro (Android 16 / HyperOS, 120Hz): 3x cold launch per aplikasi (`Displayed`), `dumpsys meminfo` (`TOTAL PSS`) saat idle di Home, dan 3x scroll Home (`dumpsys gfxinfo`: `1,052` frame di Twitch NITRO, `946` frame di Twitch resmi). Twitch NITRO juga memuat feed live siap tonton (`Fully drawn`) dalam median **654 ms** (`596-853 ms`).*</sub>
 
 ### 3. Nyaman dan langsung nonton
 - **Langsung pakai tanpa akun:** Simpan daftar follow kanal & kategori secara lokal, cari kanal dengan saran otomatis, buka halaman channel lengkap 5 tab (`Home`, `About`, `Clips`, `Videos`, `Schedule`), dan putar live, VOD, maupun klip langsung di dalam aplikasi.

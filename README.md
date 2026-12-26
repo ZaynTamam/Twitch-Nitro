@@ -20,7 +20,7 @@
 
 <br />
 
-If you just want to open Twitch on Android, watch a stream, and read chat without fighting a heavy app, Twitch NITRO is built for that.
+If you just want to open Twitch on Android, watch a stream, and read chat without fighting a heavy app, Twitch NITRO is built for that — rebuilt from the ground up with a **100% Rust core** and a **native Kotlin UI**.
 
 ## What makes it different
 
@@ -28,7 +28,13 @@ If you just want to open Twitch on Android, watch a stream, and read chat withou
 Open the app and you are straight into live streams. There are no Stories, no creator studio tabs, no TikTok-style vertical clip feed, and no promo banners asking you to upgrade or look at a yearly recap.
 
 ### 2. Built to stay fast and light
-Twitch NITRO is only **7.42 MiB** and stays comfortably inside a 120Hz frame budget. Here is how it actually stacked up side by side against the official Twitch Android app on the exact same phone:
+Twitch NITRO is rebuilt from scratch with a **100% Rust engine** (handling networking, stream resolution, live IRC chat, and emotes) paired with a **native Kotlin (Jetpack Compose) UI**. That architecture is directly why it stays fast and lightweight:
+
+- **No heavy runtime bloat:** No WebViews, no JavaScript bridge, and no oversized SDK layers — keeping the entire app at **7.42 MiB** and cold startup at **211 ms**.
+- **Low RAM, zero GC stutters in the core:** Rust manages memory natively without JVM garbage-collection spikes, holding Home feed memory at **122 MiB** (4x less RAM) even as live streams and chat run continuously.
+- **Smooth 120Hz UI thread:** Because Rust offloads all parsing, networking, and high-speed chat buffering off the UI thread, Kotlin focuses purely on drawing frames — staying at **7 ms p95** (comfortably inside the 8.3 ms 120Hz frame budget).
+
+Here is how it actually stacked up side by side against the official Twitch Android app on the exact same phone:
 
 | | Twitch NITRO (`v1.0.0`) | Official Twitch (`v32.5.0`) |
 | :--- | :--- | :--- |
@@ -43,7 +49,7 @@ Twitch NITRO is only **7.42 MiB** and stays comfortably inside a 120Hz frame bud
 | **True AMOLED black (`#000000`)** | Yes | Dark gray |
 | **Ad-break handling** | Softens break audio + cozy animated cat screen | Standard ad screen & full volume |
 
-<sub>*Measured read-only on the same Xiaomi 2511FPC34G (Android 16 / HyperOS, 120Hz): 3x cold launches per app (`Displayed`), idle Home feed `dumpsys meminfo` (`TOTAL PSS`), and 3x Home feed scrolls (`dumpsys gfxinfo`: `1,052` frames on Twitch NITRO, `946` frames on official Twitch). Twitch NITRO also reaches a ready live feed (`Fully drawn`) in **654 ms** median (`596-853 ms`).*</sub>
+<sub>*Measured read-only on the same Xiaomi Poco X8 Pro (Android 16 / HyperOS, 120Hz): 3x cold launches per app (`Displayed`), idle Home feed `dumpsys meminfo` (`TOTAL PSS`), and 3x Home feed scrolls (`dumpsys gfxinfo`: `1,052` frames on Twitch NITRO, `946` frames on official Twitch). Twitch NITRO also reaches a ready live feed (`Fully drawn`) in **654 ms** median (`596-853 ms`).*</sub>
 
 ### 3. Comfortable watching, right away
 - **No account required:** Follow channels and categories locally, search with instant suggestions, browse channels with 5 tabs (`Home`, `About`, `Clips`, `Videos`, `Schedule`), and play live streams, VODs, and clips right inside the app.

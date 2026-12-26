@@ -155,7 +155,7 @@ Sebelum di-merge ke `master`, setiap paket wajib lulus seluruh poin berikut:
 1. **Branch Terpisah & Additive:** Kerjakan di branch `feat/<nama-paket>`, dilarang memecahkan kontrak FFI atau migrasi DataStore lama.
 2. **Rust Safety:** `cargo test --workspace` hijau, `cargo clippy --workspace --all-targets -- -D warnings` 0 warning, 0 `.unwrap()`/`.expect()` di produksi, dan `libtwitch_ffi.so` selaras **16KB (`0x4000`)**.
 3. **Android Quality:** `./gradlew testDebugUnitTest assembleDebug assembleRelease` 0 warning baru, catat delta ukuran `app-release.apk`.
-4. **Verifikasi Perangkat Fisik (`Xiaomi 2511FPC34G`):**
+4. **Verifikasi Perangkat Fisik (`Xiaomi Poco X8 Pro`):**
    * `dumpsys gfxinfo` (`> 1000` frame aktif): target **`p95 <= 8.3ms`** pada Release dan **`0%` jank**.
    * `StrictMode` (Debug): **0 pelanggaran** dari kode aplikasi.
    * `logcat` (Release): **0 crash/ANR/exception**.
