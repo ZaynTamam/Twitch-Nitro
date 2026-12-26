@@ -1,60 +1,108 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<div align="center">
 
-# Twitch NITRO (`v1.0.0` — Local-First)
+<img src="assets/logo.png" width="96" height="96" alt="Twitch NITRO logo" />
 
-Lightweight, native Android Twitch viewer built with a platform-agnostic **Rust core (`twitch-core`)**, **UniFFI**, **Kotlin / Jetpack Compose**, and **AndroidX Media3 (ExoPlayer)** — engineered for 120Hz fluidity, small APK size, and full usability without requiring a Twitch account.
+# Twitch NITRO
 
-## Highlights (`v1.0.0` Local-First)
+**Just streams and chat. None of the extra noise.**
 
-- **Hybrid Rust + Native Android Architecture:** Heavy networking, GQL queries, M3U8 parsing, async Tokio IRC chat with bounded ring buffer (`400` messages/channel), and 7TV/BTTV/FFZ/Twitch emote tokenization run in pure Rust (`/core`) bridged via UniFFI (`arm64-v8a`, 16KB ELF page-aligned).
-- **Local-First Experience (No Login Required):** Watch live streams, VODs, and clips; follow channels and categories locally; browse directories; search with autocomplete; and back up or restore all local preferences and follows via JSON (Android Storage Access Framework). Optional OAuth 2.0 PKCE sign-in is supported with AES-256-GCM encrypted token storage.
-- **120Hz Motion & Adaptive Dark UI:** Persistent draggable player sheet (`Expanded <-> MiniPlayerBar`), predictive back gestures, *Liquid Glass* floating navigation pill, true **AMOLED `#000000`** mode, shimmer skeletons, and offline auto-reconnect banner.
-- **Native Media3 Video Player:** Live HLS, in-app **VOD** playback, and in-app **Clip** playback (with `24h` / `7d` / `30d` / `All` clip period filters), quality picker (separate Wi-Fi / cellular defaults + Audio Only), playback speed (`0.5x`–`2.0x` for VOD/Clip), aspect-ratio modes, brightness/volume gestures, screen lock, sleep timer, Picture-in-Picture (PiP), and background audio (`MediaSessionService`).
-- **Ad-Break UX & Smart Live Preview:**
-  - Strict HLS `#EXT-X-DATERANGE` SSAI ad detection with internal volume auto-ducking (`15%` / `Mute` / `Full`), an interactive 2-layer animated cat overlay (with hidden long-press badge dismiss and Reduce Motion support), and clean MiniPlayer/PiP handling.
-  - **Smart Live Preview** in feeds (`Off` / `Long-press` / `Wi-Fi only` / `Always`) with automatic static-thumbnail fallback when a pre-roll ad is detected to avoid purple ad flashes.
-- **Full Discovery & Channel Pages:**
-  - **Home** (`Following` / `Live` + quick category filter chips).
-  - **Browse** (`Categories` & `Live Channels` with sort/language/tag filters, **Local Category Follows** shelf, and full 3-tab **Category Detail** screen).
-  - **Search** with instant autocomplete, direct `Go to <login>` jump, and local **Recent Searches**.
-  - **5-Tab Channel Profile** (`Home`, `About`, `Clips`, `Videos`, `Schedule`).
-- **Maintenance & Reliability Tools:** Local **Backup/Restore JSON** (SAF), **Image Cache Manager**, local **Crash Log Exporter**, and channel **Deep Links** (`https://twitch.tv/<login>`).
+**English** · [Bahasa Indonesia](README.id.md)
 
-## Honest Limitations in `v1.0.0`
+<br />
 
-- **Chat:** Local-first guest mode provides read-only live chat (with Twitch + 7TV + BTTV + FFZ emotes, `ROOMSTATE` indicators, timestamps, and font size settings). Emote picker, `@` autocomplete, threaded replies, `CLEARCHAT`/`CLEARMSG`, and official image chat badges are planned for `v1.1.0` (basic message sending requires optional OAuth PKCE sign-in).
-- **VOD Playback:** Synchronized **VOD Chat Replay** and **Resume Position (*Continue Watching*)** are not yet available in `v1.0.0` (planned for `v1.2.0`).
-- **Subscriber-Only Content:** Subscriber-only VODs/streams cannot be unlocked inside the app and provide a direct `"Open in browser"` action.
-- **Local-Only Lists:** Channel follows, category follows, and recent searches are stored locally on-device (portable via JSON Backup/Restore) and do not write back to Twitch servers.
+<a href="https://github.com/ZaynTamam/twitch-nitro/releases/latest/download/twitch-nitro-arm64.apk">
+  <img src="https://img.shields.io/badge/Download_APK-v1.0.0-9146FF?style=for-the-badge&logo=android&logoColor=white" height="44" alt="Download APK" />
+</a>
 
-## Architecture
+<sub>7.42 MiB (7.78 MB) · Android 8.0+ (arm64-v8a) · <a href="https://github.com/ZaynTamam/twitch-nitro/releases">All releases</a></sub>
 
-- **`/core/twitch-core`** — Pure Rust, zero Android/JNI dependencies (reusable for future desktop clients)
-- **`/core/twitch-ffi`** — Thin UniFFI bridge (`arm64-v8a`, 16KB aligned)
-- **`/core/twitch-cli`** — Headless terminal runner for verifying directory, stream resolver, and IRC chat
-- **`/android`** — Native Kotlin + Jetpack Compose + Media3 Android app (`minSdk 26`, `targetSdk 36`)
+</div>
 
-## Quick Commands
+<br />
 
-### Rust Core & CLI
+If you just want to open Twitch on Android, watch a stream, and read chat without fighting a heavy app, Twitch NITRO is built for that.
+
+## What makes it different
+
+### 1. No clutter getting in the way
+Open the app and you are straight into live streams. There are no Stories, no creator studio tabs, no TikTok-style vertical clip feed, and no promo banners asking you to upgrade or look at a yearly recap.
+
+### 2. Built to stay fast and light
+Twitch NITRO is only **7.42 MiB** and stays comfortably inside a 120Hz frame budget. Here is how it actually stacked up side by side against the official Twitch Android app on the exact same phone:
+
+| | Twitch NITRO (`v1.0.0`) | Official Twitch (`v32.5.0`) |
+| :--- | :--- | :--- |
+| **Installed APK size** | **7.42 MiB** (`arm64-v8a`) | **190.18 MiB** *(25x larger)* |
+| **Cold start (first frame)** | **211 ms** median *(209-304 ms)* | **564 ms** median *(513-690 ms)* |
+| **Home feed RAM (`PSS`)** | **122 MiB** | **495 MiB** *(4x more RAM)* |
+| **120Hz Home scroll (`p95`)** | **7 ms** *(p50: 5 ms, p99: 13 ms)* | **16 ms** *(p50: 11 ms, p99: 23 ms)* |
+| **Minimum Android** | Android 8.0+ | Android 12L+ |
+| **Extra tabs & promos** | None (no Stories, creator tabs, vertical clip feed, or promo banners) | Included |
+| **Watch without logging in** | Full local-first mode (local follows, categories, recent searches, JSON backup) | Limited without an account |
+| **7TV / BTTV / FFZ emotes** | Built in (static and animated) | Not supported |
+| **True AMOLED black (`#000000`)** | Yes | Dark gray |
+| **Ad-break handling** | Softens break audio + cozy animated cat screen | Standard ad screen & full volume |
+
+<sub>*Measured read-only on the same Xiaomi 2511FPC34G (Android 16 / HyperOS, 120Hz): 3x cold launches per app (`Displayed`), idle Home feed `dumpsys meminfo` (`TOTAL PSS`), and 3x Home feed scrolls (`dumpsys gfxinfo`: `1,052` frames on Twitch NITRO, `946` frames on official Twitch). Twitch NITRO also reaches a ready live feed (`Fully drawn`) in **654 ms** median (`596-853 ms`).*</sub>
+
+### 3. Comfortable watching, right away
+- **No account required:** Follow channels and categories locally, search with instant suggestions, browse channels with 5 tabs (`Home`, `About`, `Clips`, `Videos`, `Schedule`), and play live streams, VODs, and clips right inside the app.
+- **Calmer ad breaks:** When a live stream hits a commercial break, Twitch NITRO lowers the break audio automatically (`15%`, `Mute`, or `Full`) and shows a cozy animated cat you can tap while waiting. Live previews in your feed also fall back cleanly to thumbnails when a pre-roll ad shows up, so you do not get hit with flashing purple ad screens while scrolling.
+- **Everyday comfort:** Picture-in-Picture, background audio, swipe for brightness and volume, sleep timer, screen lock, separate Wi-Fi and cellular quality defaults, and a draggable mini player.
+
+## How to install
+
+1. Tap **Download APK** at the top of this page to get `twitch-nitro-arm64.apk`.
+2. Open the downloaded file on your Android phone (Android 8.0 or newer, 64-bit ARM).
+3. Allow installing from your browser or file manager if Android asks, then tap **Install**.
+
+You can export or restore your local follows and settings anytime from **Profile > Backup & Restore** as a plain JSON file.
+
+## Honest limitations (`v1.0.0`)
+
+A few things to know upfront so there are no surprises:
+
+- **Read-only chat without an account:** In local-first mode you can read live chat with Twitch, 7TV, BTTV, and FFZ emotes, but you cannot send messages. Emote picker, `@` autocomplete, threaded replies, and official badge icons are planned for `v1.1.0`.
+- **Follows and history stay on your phone:** Local follows, followed categories, and recent searches do not sync back to Twitch servers (use JSON backup if you switch phones).
+- **VOD chat replay and resume position are not here yet:** VODs currently play from the start without synced chat replay. Both are planned for `v1.2.0`.
+- **Subscriber-only VODs open in your browser:** Paid subscriptions and billing are not handled inside the app.
+- **Not an ad blocker:** The cat overlay covers commercial breaks and lowers their volume while they play; it does not skip or remove Twitch ads. (Long-press the `Ad` timer badge if you ever need to hide the overlay.)
+
+---
+
+<details>
+<summary><strong>For developers</strong></summary>
+
+<br />
+
+### Architecture
+
+- **`/core/twitch-core`** (Pure Rust, zero Android/JNI dependencies): public GQL directory/search/channel/VOD/clip queries, modular `StreamResolver` + RFC 8216 M3U8 parser, async Tokio WebSocket IRC client with a bounded 400-message ring buffer, and Twitch/7TV/BTTV/FFZ emote catalog.
+- **`/core/twitch-ffi`**: thin UniFFI bridge built for `arm64-v8a` with 16KB ELF `PT_LOAD` alignment (`0x4000`).
+- **`/core/twitch-cli`**: headless terminal runner for testing directory, stream resolution, and live IRC chat without Android UI.
+- **`/android`**: native Kotlin + Jetpack Compose + Navigation 3 + AndroidX Media3 (`VideoPlayerEngine` abstraction, `MediaSessionService`, isolated `HlsPlaylistParserFactory` for `#EXT-X-DATERANGE` SSAI detection), Coil 3, and Jetpack DataStore (AES-256-GCM encrypted token vault for optional OAuth 2.0 PKCE).
+
+### Build & verify
+
 ```powershell
+# Rust core tests & lint
 cd core
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-cargo run -p twitch-cli -- top 5
-cargo run -p twitch-cli -- resolve <channel>
-cargo run -p twitch-cli -- chat <channel> 8
-```
 
-### Android Native Build (`arm64-v8a`, 16KB aligned)
-```powershell
+# Build Android native library (arm64-v8a, 16KB aligned) & Kotlin bindings
+cd ..
 .\scripts\build-android-rust.ps1 -Release -Targets @("arm64-v8a")
+
+# Android unit tests & release APK
 cd android
-.\gradlew.bat testDebugUnitTest assembleDebug assembleRelease
+.\gradlew.bat testDebugUnitTest assembleRelease
 ```
 
-## Documentation
+### Project docs
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Core data contracts, threading model, and technical decisions
-- [docs/ROADMAP_NEXT.md](docs/ROADMAP_NEXT.md) — Unified post-`v1.0.0` roadmap (`v1.1.0`–`v2.0.0`)
-- [CHANGELOG.md](CHANGELOG.md) — Release history
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- [docs/ROADMAP_NEXT.md](docs/ROADMAP_NEXT.md)
+- [CHANGELOG.md](CHANGELOG.md)
+
+</details>
