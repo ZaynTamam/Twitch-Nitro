@@ -4,7 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
-import coil3.SingletonImageLoader
 import coil3.intercept.Interceptor
 import coil3.memory.MemoryCache
 import coil3.request.CachePolicy
@@ -100,22 +99,14 @@ fun rememberLiveThumbnailRequest(
     )
     val cacheKey = remember(url, versionTag) { "$url#$versionTag" }
 
-    // [0] = last key verified in MemoryCache, [1] = current active key for this URL
-    val keyHistory = remember(url) { arrayOfNulls<String>(2) }
-    if (keyHistory[1] != cacheKey) {
-        val prev = keyHistory[1]
-        if (prev != null) {
-            val memCache = SingletonImageLoader.get(context).memoryCache
-            if (memCache != null && memCache[MemoryCache.Key(prev)] != null) {
-                keyHistory[0] = prev
-            }
-        }
-        keyHistory[1] = cacheKey
-    }
-    val placeholderKey = keyHistory[0]
+    // Scoped strictly to `url` (channel) so LazyColumn item reuse never shows another channel's
+    // frame. Captures the exact MemoryCache.Key returned by Coil (including any extras) so
+    // placeholderMemoryCacheKey always hits MemoryCache with zero flicker on refresh.
+    val lastLoadedKey = remember(url) { arrayOfNulls<MemoryCache.Key>(1) }
 
-    return remember(context, url, cacheKey, placeholderKey) {
+    return remember(context, url, cacheKey) {
         val requestUrl = appendLiveThumbnailCacheBuster(url, versionTag)
+        val placeholderKey = lastLoadedKey[0]
         ImageRequest.Builder(context)
             .data(requestUrl)
             .memoryCacheKey(cacheKey)
@@ -124,6 +115,14 @@ fun rememberLiveThumbnailRequest(
                     placeholderMemoryCacheKey(placeholderKey)
                 }
             }
+            .listener(
+                onSuccess = { _, result ->
+                    val loadedKey = result.memoryCacheKey
+                    if (loadedKey != null) {
+                        lastLoadedKey[0] = loadedKey
+                    }
+                },
+            )
             .build()
     }
 }
