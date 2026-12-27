@@ -417,8 +417,9 @@ fun ChannelAvatar(
             fontWeight = FontWeight.SemiBold,
         )
         if (avatarUrl.isNotBlank()) {
+            val avatarModel = rememberLiveThumbnailRequest(url = avatarUrl)
             AsyncImage(
-                model = avatarUrl,
+                model = avatarModel,
                 contentDescription = "$displayName avatar",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

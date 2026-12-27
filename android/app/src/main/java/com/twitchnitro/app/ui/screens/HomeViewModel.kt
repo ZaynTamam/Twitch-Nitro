@@ -144,6 +144,7 @@ data class HomeUiState(
     val localFavorites: List<SavedFavoriteChannel> = emptyList(),
     val localFavoriteLogins: Set<String> = emptySet(),
     val channels: List<LiveChannelUi> = emptyList(),
+    val thumbnailRefreshToken: Long = 0L,
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
@@ -153,6 +154,7 @@ data class HomeUiState(
     val selectedLiveLanguage: String? = null,
     val selectedLiveTag: String? = null,
     val browseLiveChannels: List<LiveChannelUi> = emptyList(),
+    val browseLiveThumbnailRefreshToken: Long = 0L,
     val isLoadingBrowseLive: Boolean = false,
     val isRefreshingBrowseLive: Boolean = false,
     val browseLiveError: String? = null,
@@ -546,6 +548,11 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                         _uiState.update {
                             it.copy(
                                 browseLiveChannels = list.map(::toDirectoryStreamUi),
+                                browseLiveThumbnailRefreshToken = if (isPullToRefresh) {
+                                    it.browseLiveThumbnailRefreshToken + 1L
+                                } else {
+                                    it.browseLiveThumbnailRefreshToken
+                                },
                                 isLoadingBrowseLive = false,
                                 isRefreshingBrowseLive = false,
                                 browseLiveError = null,
@@ -731,6 +738,11 @@ class HomeViewModel(private val repo: NitroRepository) : ViewModel() {
                                 mapped.any { it.gameName == state.selectedHomeCategory }
                             state.copy(
                                 channels = mapped,
+                                thumbnailRefreshToken = if (isPullToRefresh) {
+                                    state.thumbnailRefreshToken + 1L
+                                } else {
+                                    state.thumbnailRefreshToken
+                                },
                                 selectedHomeCategory = if (keepSelected) state.selectedHomeCategory else null,
                                 isLoading = false,
                                 isRefreshing = false,

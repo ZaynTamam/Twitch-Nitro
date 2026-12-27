@@ -40,12 +40,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -90,10 +92,12 @@ import com.twitchnitro.app.player.shouldAllowAutoplayPreview
 import com.twitchnitro.app.player.shouldAllowLongPressPreview
 import com.twitchnitro.app.ui.components.FloatingPillBottomMargin
 import com.twitchnitro.app.ui.components.FloatingPillHeight
+import com.twitchnitro.app.ui.components.LocalLiveThumbnailTimeBucket
 import com.twitchnitro.app.ui.components.MainNavTab
 import com.twitchnitro.app.ui.components.MiniPlayerFloatingGap
 import com.twitchnitro.app.ui.components.NitroBottomNavBar
 import com.twitchnitro.app.ui.components.OfflineStatusBanner
+import com.twitchnitro.app.ui.components.computeLiveThumbnailTimeBucket
 import com.twitchnitro.app.ui.screens.BrowseScreen
 import com.twitchnitro.app.ui.screens.BrowseTab
 import com.twitchnitro.app.ui.screens.CategoryDetailScreen
@@ -166,6 +170,9 @@ class MainActivity : ComponentActivity() {
     private val networkMonitor by lazy { NetworkMonitor(applicationContext) }
     private var isInPipState by mutableStateOf(false)
     private var isWatchingStream by mutableStateOf(false)
+    private var liveThumbnailTimeBucket by mutableLongStateOf(
+        computeLiveThumbnailTimeBucket(System.currentTimeMillis()),
+    )
     private var pendingAuthCallbackUri by mutableStateOf<Uri?>(null)
     private var pendingDeepLinkLogin by mutableStateOf<String?>(null)
     private var mediaControllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
@@ -198,30 +205,35 @@ class MainActivity : ComponentActivity() {
                 StartupProfiler.markFirstComposeFrame()
             }
             NitroTheme(amoledBlack = appSettings.amoledBlack) {
-                TwitchNitroRoot(
-                    repo = repo,
-                    appSettings = appSettings,
-                    playerEngine = playerEngine,
-                    feedPreviewController = feedPreviewController,
-                    networkMonitor = networkMonitor,
-                    isInPipMode = isInPipState,
-                    pendingAuthCallbackUri = pendingAuthCallbackUri,
-                    onConsumeAuthCallback = { pendingAuthCallbackUri = null },
-                    pendingDeepLinkLogin = pendingDeepLinkLogin,
-                    onConsumeDeepLink = { pendingDeepLinkLogin = null },
-                    onEnsureBackgroundSession = ::ensureBackgroundPlaybackSession,
-                    onReleaseBackgroundSession = ::releaseBackgroundPlaybackSession,
-                    onWatchingChanged = { watching ->
-                        isWatchingStream = watching
-                        updateAutoPip(watching)
-                        if (watching) {
-                            requestNotificationPermissionIfNeeded()
-                        }
-                    },
-                    onToggleOrientation = ::toggleOrientation,
-                    onResetOrientation = ::resetOrientation,
-                    onRequestPip = ::triggerPipMode,
-                )
+                CompositionLocalProvider(
+                    LocalLiveThumbnailTimeBucket provides liveThumbnailTimeBucket,
+                ) {
+                    TwitchNitroRoot(
+                        repo = repo,
+                        appSettings = appSettings,
+                        playerEngine = playerEngine,
+                        feedPreviewController = feedPreviewController,
+                        networkMonitor = networkMonitor,
+                        isInPipMode = isInPipState,
+                        pendingAuthCallbackUri = pendingAuthCallbackUri,
+                        onConsumeAuthCallback = { pendingAuthCallbackUri = null },
+                        pendingDeepLinkLogin = pendingDeepLinkLogin,
+                        onConsumeDeepLink = { pendingDeepLinkLogin = null },
+                        onRefreshLiveThumbnailBucket = ::refreshLiveThumbnailTimeBucket,
+                        onEnsureBackgroundSession = ::ensureBackgroundPlaybackSession,
+                        onReleaseBackgroundSession = ::releaseBackgroundPlaybackSession,
+                        onWatchingChanged = { watching ->
+                            isWatchingStream = watching
+                            updateAutoPip(watching)
+                            if (watching) {
+                                requestNotificationPermissionIfNeeded()
+                            }
+                        },
+                        onToggleOrientation = ::toggleOrientation,
+                        onResetOrientation = ::resetOrientation,
+                        onRequestPip = ::triggerPipMode,
+                    )
+                }
             }
         }
     }
@@ -231,9 +243,21 @@ class MainActivity : ComponentActivity() {
         networkMonitor.start()
     }
 
+    override fun onResume() {
+        super.onResume()
+        refreshLiveThumbnailTimeBucket()
+    }
+
     override fun onStop() {
         networkMonitor.stop()
         super.onStop()
+    }
+
+    private fun refreshLiveThumbnailTimeBucket() {
+        val nextBucket = computeLiveThumbnailTimeBucket(System.currentTimeMillis())
+        if (nextBucket != liveThumbnailTimeBucket) {
+            liveThumbnailTimeBucket = nextBucket
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -446,6 +470,7 @@ private fun TwitchNitroRoot(
     onConsumeAuthCallback: () -> Unit,
     pendingDeepLinkLogin: String?,
     onConsumeDeepLink: () -> Unit,
+    onRefreshLiveThumbnailBucket: () -> Unit,
     onEnsureBackgroundSession: () -> Unit,
     onReleaseBackgroundSession: () -> Unit,
     onWatchingChanged: (Boolean) -> Unit,
@@ -638,6 +663,7 @@ private fun TwitchNitroRoot(
     ) {
         revealBottomChrome()
         feedPreviewController.stop()
+        onRefreshLiveThumbnailBucket()
     }
 
     LaunchedEffect(

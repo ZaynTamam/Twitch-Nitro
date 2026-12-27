@@ -149,6 +149,7 @@ data class CategoryDetailUiState(
     val recentClips: List<CategoryClipUi> = emptyList(),
     val isLoadingRecentClips: Boolean = true,
     val liveChannels: List<LiveChannelUi> = emptyList(),
+    val thumbnailRefreshToken: Long = 0L,
     val isLoadingStreams: Boolean = true,
     val streamsError: String? = null,
     val videos: List<CategoryVideoUi> = emptyList(),
@@ -430,6 +431,11 @@ class CategoryDetailViewModel(
                             _uiState.update {
                                 it.copy(
                                     liveChannels = list.map { s -> s.toUi() },
+                                    thumbnailRefreshToken = if (isPullToRefresh) {
+                                        it.thumbnailRefreshToken + 1L
+                                    } else {
+                                        it.thumbnailRefreshToken
+                                    },
                                     isLoadingStreams = false,
                                     streamsError = null,
                                 )

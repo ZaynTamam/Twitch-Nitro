@@ -133,6 +133,7 @@ import com.twitchnitro.app.ui.components.ChannelAvatar
 import com.twitchnitro.app.ui.components.LiveDot
 import com.twitchnitro.app.ui.components.ScrollEdge
 import com.twitchnitro.app.ui.components.ScrollEdgeFadeOverlay
+import com.twitchnitro.app.ui.components.rememberLiveThumbnailRequest
 import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
 import com.twitchnitro.app.ui.components.formatViewerCount
@@ -419,6 +420,7 @@ fun CategoryDetailScreen(
                                     val isChannelFollowed = channel.login.lowercase() in localFavoriteLogins
                                     BrowseDirectoryStreamCard(
                                         channel = channel,
+                                        thumbnailRefreshToken = state.thumbnailRefreshToken,
                                         showCategoryPill = false,
                                         previewController = previewController,
                                         previewState = previewState,
@@ -1757,6 +1759,7 @@ private fun RemovableFilterChip(
 @Composable
 internal fun BrowseDirectoryStreamCard(
     channel: LiveChannelUi,
+    thumbnailRefreshToken: Long = 0L,
     showCategoryPill: Boolean = true,
     previewController: FeedPreviewController? = null,
     previewState: FeedPreviewState = FeedPreviewState(),
@@ -1840,8 +1843,12 @@ internal fun BrowseDirectoryStreamCard(
                 },
         ) {
             if (channel.thumbnailUrl.isNotBlank()) {
+                val thumbnailModel = rememberLiveThumbnailRequest(
+                    url = channel.thumbnailUrl,
+                    refreshToken = thumbnailRefreshToken,
+                )
                 AsyncImage(
-                    model = channel.thumbnailUrl,
+                    model = thumbnailModel,
                     contentDescription = "${channel.displayName} stream preview",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

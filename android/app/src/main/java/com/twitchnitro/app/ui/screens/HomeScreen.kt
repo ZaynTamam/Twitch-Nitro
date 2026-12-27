@@ -88,6 +88,7 @@ import com.twitchnitro.app.ui.components.FollowToggleButton
 import com.twitchnitro.app.ui.components.LiveDot
 import com.twitchnitro.app.ui.components.ScrollEdge
 import com.twitchnitro.app.ui.components.ScrollEdgeFadeOverlay
+import com.twitchnitro.app.ui.components.rememberLiveThumbnailRequest
 import com.twitchnitro.app.ui.components.StreamFeedSkeletonList
 import com.twitchnitro.app.ui.components.VerifiedPartnerBadge
 import com.twitchnitro.app.ui.components.formatChannelDisplayName
@@ -261,6 +262,7 @@ fun HomeScreen(
                                 val isFollowedLocally = channel.login.lowercase() in state.localFavoriteLogins
                                 TwitchStreamCard(
                                     channel = channel,
+                                    thumbnailRefreshToken = state.thumbnailRefreshToken,
                                     previewController = previewController,
                                     previewState = previewState,
                                     longPressPeekEnabled = longPressPreviewEnabled,
@@ -501,6 +503,7 @@ private fun HomeUnderlineTab(
 @Composable
 internal fun TwitchStreamCard(
     channel: LiveChannelUi,
+    thumbnailRefreshToken: Long = 0L,
     previewController: FeedPreviewController? = null,
     previewState: FeedPreviewState = FeedPreviewState(),
     longPressPeekEnabled: Boolean = false,
@@ -579,8 +582,12 @@ internal fun TwitchStreamCard(
                 },
         ) {
             if (channel.thumbnailUrl.isNotBlank()) {
+                val thumbnailModel = rememberLiveThumbnailRequest(
+                    url = channel.thumbnailUrl,
+                    refreshToken = thumbnailRefreshToken,
+                )
                 AsyncImage(
-                    model = channel.thumbnailUrl,
+                    model = thumbnailModel,
                     contentDescription = "${channel.displayName} stream preview",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

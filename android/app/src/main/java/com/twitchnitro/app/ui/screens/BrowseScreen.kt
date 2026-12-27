@@ -665,6 +665,7 @@ fun BrowseScreen(
                                                         val isFollowedLocally = channel.login.lowercase() in state.localFavoriteLogins
                                                         BrowseDirectoryStreamCard(
                                                             channel = channel,
+                                                            thumbnailRefreshToken = state.browseLiveThumbnailRefreshToken,
                                                             showCategoryPill = true,
                                                             previewController = previewController,
                                                             previewState = previewState,

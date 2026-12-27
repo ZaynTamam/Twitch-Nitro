@@ -102,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.twitchnitro.app.ui.components.ChannelAvatar
+import com.twitchnitro.app.ui.components.rememberLiveThumbnailRequest
 import com.twitchnitro.app.ui.components.LiveDot
 import com.twitchnitro.app.ui.components.ScrollEdge
 import com.twitchnitro.app.ui.components.ScrollEdgeFadeOverlay
@@ -323,6 +324,7 @@ fun ChannelScreen(
                                             Spacer(modifier = Modifier.height(10.dp))
                                             ChannelLiveHeroCard(
                                                 stream = liveStream,
+                                                thumbnailRefreshToken = state.thumbnailRefreshToken,
                                                 onClick = { onOpenLiveStream(liveStream) },
                                             )
                                         }
@@ -368,6 +370,7 @@ fun ChannelScreen(
                                             ChannelRecentBroadcastsRow(
                                                 videos = state.recentVideos,
                                                 liveFallbackThumbnailUrl = profile.liveStream?.thumbnailUrl,
+                                                thumbnailRefreshToken = state.thumbnailRefreshToken,
                                                 onVideoClick = { video ->
                                                     onOpenVod(profile, video)
                                                 },
@@ -483,6 +486,7 @@ fun ChannelScreen(
                                                 } else {
                                                     null
                                                 },
+                                                thumbnailRefreshToken = state.thumbnailRefreshToken,
                                                 onClick = {
                                                     onOpenVod(profile, video)
                                                 },
@@ -1205,6 +1209,7 @@ private fun ChannelStickyTabsBar(
 @Composable
 private fun ChannelLiveHeroCard(
     stream: LiveChannelUi,
+    thumbnailRefreshToken: Long = 0L,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -1223,8 +1228,12 @@ private fun ChannelLiveHeroCard(
                 .background(NitroColors.Surface),
         ) {
             if (stream.thumbnailUrl.isNotBlank()) {
+                val thumbnailModel = rememberLiveThumbnailRequest(
+                    url = stream.thumbnailUrl,
+                    refreshToken = thumbnailRefreshToken,
+                )
                 AsyncImage(
-                    model = stream.thumbnailUrl,
+                    model = thumbnailModel,
                     contentDescription = "${stream.displayName} live preview",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -1310,6 +1319,7 @@ private fun ChannelLiveHeroCard(
 private fun ChannelRecentBroadcastsRow(
     videos: List<ChannelVideoUi>,
     liveFallbackThumbnailUrl: String? = null,
+    thumbnailRefreshToken: Long = 0L,
     onVideoClick: (ChannelVideoUi) -> Unit,
 ) {
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
@@ -1334,6 +1344,7 @@ private fun ChannelRecentBroadcastsRow(
                 ChannelMediaThumbnail(
                     thumbnailUrl = video.thumbnailUrl,
                     fallbackThumbnailUrl = if (idx == 0) liveFallbackThumbnailUrl else null,
+                    thumbnailRefreshToken = thumbnailRefreshToken,
                     durationLabel = formatMediaDuration(video.lengthSeconds),
                     viewsLabel = "${formatViewerCount(video.viewCount)} views",
                     dateLabel = formatRelativeDate(video.createdAt),
@@ -1367,6 +1378,7 @@ private fun ChannelRecentBroadcastsRow(
 private fun ChannelVideoListCard(
     video: ChannelVideoUi,
     fallbackThumbnailUrl: String? = null,
+    thumbnailRefreshToken: Long = 0L,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -1380,6 +1392,7 @@ private fun ChannelVideoListCard(
         ChannelMediaThumbnail(
             thumbnailUrl = video.thumbnailUrl,
             fallbackThumbnailUrl = fallbackThumbnailUrl,
+            thumbnailRefreshToken = thumbnailRefreshToken,
             durationLabel = formatMediaDuration(video.lengthSeconds),
             viewsLabel = "${formatViewerCount(video.viewCount)} views",
             dateLabel = formatRelativeDate(video.createdAt),
@@ -1509,6 +1522,7 @@ private fun ChannelMediaThumbnail(
     viewsLabel: String,
     dateLabel: String,
     fallbackThumbnailUrl: String? = null,
+    thumbnailRefreshToken: Long = 0L,
 ) {
     val isProcessingPlaceholder = thumbnailUrl.isBlank() ||
         thumbnailUrl.contains("404_processing", ignoreCase = true)
@@ -1534,8 +1548,12 @@ private fun ChannelMediaThumbnail(
             ),
     ) {
         if (effectiveUrl.isNotBlank() && !imageFailed) {
+            val thumbnailModel = rememberLiveThumbnailRequest(
+                url = effectiveUrl,
+                refreshToken = thumbnailRefreshToken,
+            )
             AsyncImage(
-                model = effectiveUrl,
+                model = thumbnailModel,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 onError = { imageFailed = true },

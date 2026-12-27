@@ -131,6 +131,7 @@ data class ChannelUiState(
     val scheduleLoaded: Boolean = false,
     val isLoadingSchedule: Boolean = false,
     val scheduleError: String? = null,
+    val thumbnailRefreshToken: Long = 0L,
     val isRefreshing: Boolean = false,
 )
 
@@ -416,6 +417,11 @@ class ChannelViewModel(
                                 profileError = null,
                                 recentVideos = mappedRecent,
                                 isLoadingRecentVideos = false,
+                                thumbnailRefreshToken = if (isPullToRefresh) {
+                                    it.thumbnailRefreshToken + 1L
+                                } else {
+                                    it.thumbnailRefreshToken
+                                },
                                 isRefreshing = false,
                             )
                         }

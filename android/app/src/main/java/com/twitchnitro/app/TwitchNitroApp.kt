@@ -14,6 +14,7 @@ import coil3.request.crossfade
 import com.twitchnitro.app.data.CrashLogManager
 import com.twitchnitro.app.data.NitroRepository
 import com.twitchnitro.app.perf.StartupProfiler
+import com.twitchnitro.app.ui.components.LiveThumbnailDiskCacheBypassInterceptor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,6 +58,7 @@ class TwitchNitroApp : Application(), SingletonImageLoader.Factory {
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         return ImageLoader.Builder(context)
             .components {
+                add(LiveThumbnailDiskCacheBypassInterceptor())
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     add(AnimatedImageDecoder.Factory())
                 } else {
