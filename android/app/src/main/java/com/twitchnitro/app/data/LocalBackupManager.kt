@@ -165,7 +165,7 @@ fun decodeBackupJson(raw: String): Result<NitroBackupPayload> {
     @Suppress("UNCHECKED_CAST")
     val appSettingsMap = appSettingsRaw as? Map<String, Any?> ?: emptyMap()
     val appSettings = AppSettings(
-        amoledBlack = (appSettingsMap["amoledBlack"] as? Boolean) ?: false,
+        amoledBlack = (appSettingsMap["amoledBlack"] as? Boolean) ?: true,
         startTab = StartTab.fromStored(appSettingsMap["startTab"] as? String),
         defaultWifiQuality = DefaultQualityPref.fromStored(appSettingsMap["defaultWifiQuality"] as? String),
         defaultCellularQuality = DefaultQualityPref.fromStored(appSettingsMap["defaultCellularQuality"] as? String),

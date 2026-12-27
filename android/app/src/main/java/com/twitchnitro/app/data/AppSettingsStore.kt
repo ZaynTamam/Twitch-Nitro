@@ -48,7 +48,7 @@ enum class LivePreviewMode(val label: String) {
 
     companion object {
         fun fromStored(raw: String?): LivePreviewMode =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: WIFI_ONLY
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ALWAYS
     }
 }
 
@@ -74,11 +74,11 @@ enum class AdAudioMode(
 
 @Immutable
 data class AppSettings(
-    val amoledBlack: Boolean = false,
+    val amoledBlack: Boolean = true,
     val startTab: StartTab = StartTab.HOME_LIVE,
     val defaultWifiQuality: DefaultQualityPref = DefaultQualityPref.AUTO,
     val defaultCellularQuality: DefaultQualityPref = DefaultQualityPref.AUTO,
-    val livePreviewMode: LivePreviewMode = LivePreviewMode.WIFI_ONLY,
+    val livePreviewMode: LivePreviewMode = LivePreviewMode.ALWAYS,
     val adAudioMode: AdAudioMode = AdAudioMode.DUCKED,
 )
 
@@ -90,7 +90,7 @@ class AppSettingsStore(private val context: Context) {
 
     val settingsFlow: Flow<AppSettings> = context.appSettingsDataStore.data.map { prefs ->
         AppSettings(
-            amoledBlack = prefs[KEY_AMOLED_BLACK] ?: false,
+            amoledBlack = prefs[KEY_AMOLED_BLACK] ?: true,
             startTab = StartTab.fromStored(prefs[KEY_START_TAB]),
             defaultWifiQuality = DefaultQualityPref.fromStored(prefs[KEY_DEFAULT_WIFI_QUALITY]),
             defaultCellularQuality = DefaultQualityPref.fromStored(prefs[KEY_DEFAULT_CELLULAR_QUALITY]),

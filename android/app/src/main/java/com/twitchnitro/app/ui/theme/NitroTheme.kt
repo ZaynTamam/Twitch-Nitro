@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.sp
  * screenshots on Android 16 (tmp-qa/twitch-ref/). Flat colors only; no neon glows.
  */
 object NitroColors {
-    private val amoledState = mutableStateOf(false)
+    private val amoledState = mutableStateOf(true)
 
     val isAmoled: Boolean
         get() = amoledState.value
@@ -146,7 +146,7 @@ private val NitroTypography = Typography(
 
 @Composable
 fun NitroTheme(
-    amoledBlack: Boolean = false,
+    amoledBlack: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     SideEffect {
