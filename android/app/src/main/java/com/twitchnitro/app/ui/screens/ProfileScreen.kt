@@ -962,6 +962,15 @@ private fun AppSettingsBottomSheet(
                     color = NitroColors.TextMuted,
                 )
             }
+            Text(
+                text = "Unofficial third-party client. Not affiliated with or endorsed by Twitch Interactive, Inc. Twitch and all related trademarks belong to their respective owners.",
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = NitroColors.TextMuted,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+            )
         }
     }
 

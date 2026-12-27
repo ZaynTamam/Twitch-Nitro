@@ -47,13 +47,13 @@ Here is how it actually stacked up side by side against the official Twitch Andr
 | **Watch without logging in** | Full local-first mode (local follows, categories, recent searches, JSON backup) | Limited without an account |
 | **7TV / BTTV / FFZ emotes** | Built in (static and animated) | Not supported |
 | **True AMOLED black (`#000000`)** | Yes | Dark gray |
-| **Ad-break handling** | Softens break audio + cozy animated cat screen | Standard ad screen & full volume |
+| **Stream break UX** | Softens break audio + cozy animated cat screen | Standard break screen & full volume |
 
 <sub>*Measured read-only on the same Xiaomi Poco X8 Pro (Android 16 / HyperOS, 120Hz): 3x cold launches per app (`Displayed`), idle Home feed `dumpsys meminfo` (`TOTAL PSS`), and 3x Home feed scrolls (`dumpsys gfxinfo`: `1,052` frames on Twitch NITRO, `946` frames on official Twitch). Twitch NITRO also reaches a ready live feed (`Fully drawn`) in **654 ms** median (`596-853 ms`).*</sub>
 
 ### 3. Comfortable watching, right away
 - **No account required:** Follow channels and categories locally, search with instant suggestions, browse channels with 5 tabs (`Home`, `About`, `Clips`, `Videos`, `Schedule`), and play live streams, VODs, and clips right inside the app.
-- **Calmer ad breaks:** When a live stream hits a commercial break, Twitch NITRO lowers the break audio automatically (`15%`, `Mute`, or `Full`) and shows a cozy animated cat you can tap while waiting. Live previews in your feed also fall back cleanly to thumbnails when a pre-roll ad shows up, so you do not get hit with flashing purple ad screens while scrolling.
+- **Calmer stream breaks:** When a live stream hits a commercial break, Twitch NITRO lowers the break audio automatically (`15%`, `Mute`, or `Full`) and shows a cozy animated cat you can tap while waiting. Live previews in your feed also fall back cleanly to thumbnails when a pre-roll break shows up, so you do not get hit with flashing purple screens while scrolling.
 - **Everyday comfort:** Picture-in-Picture, background audio, swipe for brightness and volume, sleep timer, screen lock, separate Wi-Fi and cellular quality defaults, and a draggable mini player.
 
 ## How to install
@@ -72,7 +72,17 @@ A few things to know upfront so there are no surprises:
 - **Follows and history stay on your phone:** Local follows, followed categories, and recent searches do not sync back to Twitch servers (use JSON backup if you switch phones).
 - **VOD chat replay and resume position are not here yet:** VODs currently play from the start without synced chat replay. Both are planned for `v1.2.0`.
 - **Subscriber-only VODs open in your browser:** Paid subscriptions and billing are not handled inside the app.
-- **Not an ad blocker:** The cat overlay covers commercial breaks and lowers their volume while they play; it does not skip or remove Twitch ads. (Long-press the `Ad` timer badge if you ever need to hide the overlay.)
+- **Commercial breaks are not skipped or removed:** The cat overlay only covers commercial breaks and lowers their volume for viewing comfort while they play; it does not block, skip, or remove Twitch ads. (Long-press the `Ad` timer badge if you ever need to hide the overlay.)
+
+## Disclaimer
+
+**Twitch NITRO** is an **unofficial, independent third-party client** and is **not affiliated with, endorsed by, sponsored by, or associated with Twitch Interactive, Inc.** or Amazon.com, Inc.
+
+"Twitch", the Twitch logo, and all related names, logos, product and service names, designs, and slogans are trademarks of **Twitch Interactive, Inc.** or its affiliates. All content, streams, broadcasts, and emotes belong to their respective creators and rights holders.
+
+## License
+
+Released under the MIT License — see [LICENSE](LICENSE).
 
 ---
 

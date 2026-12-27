@@ -758,12 +758,12 @@ mod tests {
 
     #[test]
     fn parses_twitch_privmsg_with_tags_badges_and_emotes() {
-        let raw = "@badge-info=;badges=moderator/1,subscriber/12;color=#1E90FF;display-name=AlphaDev;emotes=25:6-10;id=msg-123;tmi-sent-ts=1735000000000;user-id=42 :alphadev!alphadev@alphadev.tmi.twitch.tv PRIVMSG #shroud :hello Kappa world";
+        let raw = "@badge-info=;badges=moderator/1,subscriber/12;color=#1E90FF;display-name=TestUser;emotes=25:6-10;id=msg-123;tmi-sent-ts=1735000000000;user-id=42 :testuser!testuser@testuser.tmi.twitch.tv PRIVMSG #shroud :hello Kappa world";
         let parsed = parse_irc_line(raw).expect("valid irc line");
         assert_eq!(parsed.command, "PRIVMSG");
         let msg = build_privmsg("shroud", &parsed, &EmoteCatalog::new()).expect("valid privmsg");
         assert_eq!(msg.id, "msg-123");
-        assert_eq!(msg.display_name, "AlphaDev");
+        assert_eq!(msg.display_name, "TestUser");
         assert_eq!(msg.color_hex.as_deref(), Some("#1E90FF"));
         assert_eq!(msg.badges.len(), 2);
         assert_eq!(msg.badges[0].set_id, "moderator");
@@ -772,11 +772,11 @@ mod tests {
 
     #[test]
     fn unescapes_ircv3_system_message() {
-        let raw = r"@system-msg=Alpha\ssubscribed\swith\sPrime! :tmi.twitch.tv USERNOTICE #test";
+        let raw = r"@system-msg=TestUser\ssubscribed\swith\sPrime! :tmi.twitch.tv USERNOTICE #test";
         let parsed = parse_irc_line(raw).expect("valid line");
         assert_eq!(
             parsed.tags.get("system-msg").map(String::as_str),
-            Some("Alpha subscribed with Prime!")
+            Some("TestUser subscribed with Prime!")
         );
     }
 

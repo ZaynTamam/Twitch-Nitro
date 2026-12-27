@@ -1,6 +1,6 @@
 # Twitch Official UI Parity — Gap Report (`feat/ui-twitch-parity`)
 
-Laporan ini mencatat selisih data dan fitur antara aplikasi resmi **Twitch Android** (`tv.twitch.android.app`, direkam pada perangkat Xiaomi Android 16 / HyperOS di `tmp-qa/twitch-ref/`) dengan **`Twitch NITRO`** (`com.twitchnitro.app`). Seluruh item di bawah **sengaja tidak dipalsukan** di UI agar tidak ada tombol mati, tab kosong, atau data dummy.
+Laporan ini mencatat selisih data dan fitur antara aplikasi resmi **Twitch Android** (`tv.twitch.android.app`, diamati pada perangkat Android 16 / HyperOS) dengan **`Twitch NITRO`** (`com.twitchnitro.app`). Seluruh item di bawah **sengaja tidak dipalsukan** di UI agar tidak ada tombol mati, tab kosong, atau data dummy.
 
 ## A. Kekurangan Data / API Kecil (Mudah Ditambah di `twitch-core` / UniFFI)
 1. **Avatar Broadcaster (`profile_image_url`) pada Top Live & Search:**

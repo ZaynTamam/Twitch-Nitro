@@ -143,7 +143,7 @@ Notifikasi *"Streamer X is now live!"* **tanpa server push backend berbayar**.
 * **Fitur Kreator:** Tombol `+` *Go Live*, *Stream Manager*, *Analytics*, dan *Full Mod View*.
 * **Bloat Sosial & Promosi:** *Stories*, *Recap*, *Bonus Round*, *Try Ad-Free*, dan *feed* klip vertikal ala TikTok.
 * **Mutasi GQL Privat Tidak Resmi:** Tidak melakukan *write follow/unfollow* lewat endpoint privat agar aman dari pemblokiran akun; tetap gunakan *Local Follow* + *JSON Backup/Restore*.
-* **Ad-Blocker / Bypass Paksa SSAI:** Tetap gunakan pendekatan jujur *overlay* kucing 2-layer + *anti-flash preview*.
+* **Penghapusan / Melewati Paksa Jeda Komersial (SSAI):** Tetap gunakan pendekatan jujur kenyamanan jeda stream (*overlay* kucing 2-layer + *audio ducking* + *anti-flash preview*).
 * **Whispers (DM), Drops Claiming, & Migrasi *Formatter* UI ke Rust:** Tidak sebanding dengan biaya kompleksitas dan *overhead* UniFFI.
 
 ---

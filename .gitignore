@@ -2,6 +2,19 @@
 /core/target/
 **/Cargo.lock
 
+# Secrets, Environment & Signing
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+keystore.properties
+local.properties
+google-services.json
+service-account*.json
+
 # Android / Gradle
 /android/.gradle/
 /android/build/
@@ -10,8 +23,10 @@
 /android/keystore.properties
 /android/app/src/main/jniLibs/
 /android/app/src/main/java/uniffi/
-*.jks
-*.keystore
+*.apk
+*.aab
+*.dll
+*.exe
 *.iml
 .idea/
 

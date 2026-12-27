@@ -47,13 +47,13 @@ Ini perbandingan nyata keduanya saat diukur langsung di HP yang sama:
 | **Nonton tanpa login** | Penuh secara lokal (follow lokal, kategori, riwayat cari, backup JSON) | Terbatas tanpa akun |
 | **Emote 7TV / BTTV / FFZ** | Bawaan (statis & animasi) | Tidak didukung |
 | **Hitam AMOLED asli (`#000000`)** | Ada | Abu-abu gelap |
-| **Saat jeda iklan** | Suara iklan dikecilkan otomatis + animasi kucing santai | Layar iklan biasa & volume penuh |
+| **Kenyamanan jeda stream** | Suara jeda dikecilkan otomatis + animasi kucing santai | Layar jeda biasa & volume penuh |
 
 <sub>*Diukur secara read-only di HP yang sama, Xiaomi Poco X8 Pro (Android 16 / HyperOS, 120Hz): 3x cold launch per aplikasi (`Displayed`), `dumpsys meminfo` (`TOTAL PSS`) saat idle di Home, dan 3x scroll Home (`dumpsys gfxinfo`: `1,052` frame di Twitch NITRO, `946` frame di Twitch resmi). Twitch NITRO juga memuat feed live siap tonton (`Fully drawn`) dalam median **654 ms** (`596-853 ms`).*</sub>
 
 ### 3. Nyaman dan langsung nonton
 - **Langsung pakai tanpa akun:** Simpan daftar follow kanal & kategori secara lokal, cari kanal dengan saran otomatis, buka halaman channel lengkap 5 tab (`Home`, `About`, `Clips`, `Videos`, `Schedule`), dan putar live, VOD, maupun klip langsung di dalam aplikasi.
-- **Jeda iklan jadi lebih adem:** Saat live stream masuk jeda iklan, Twitch NITRO otomatis mengecilkan suara iklan (`15%`, `Mute`, atau `Full`) dan menampilkan kucing animasi hangat yang bisa kamu ketuk sambil menunggu. Preview live di feed juga otomatis kembali ke thumbnail biasa saat terdeteksi pre-roll, jadi bebas kilatan layar ungu iklan saat scroll.
+- **Jeda stream lebih adem:** Saat live stream masuk jeda komersial, Twitch NITRO otomatis mengecilkan suara jeda (`15%`, `Mute`, atau `Full`) dan menampilkan kucing animasi hangat yang bisa kamu ketuk sambil menunggu. Preview live di feed juga otomatis kembali ke thumbnail biasa saat terdeteksi jeda pre-roll, jadi bebas kilatan layar ungu saat scroll.
 - **Enak dipakai harian:** Picture-in-Picture, audio latar belakang, gestur geser kecerahan & volume, sleep timer, kunci layar, pilihan kualitas default terpisah untuk Wi-Fi dan seluler, serta mini player yang bisa ditarik turun.
 
 ## Cara pasang
@@ -72,7 +72,17 @@ Supaya jelas dari awal sebelum kamu pasang:
 - **Follow dan riwayat tersimpan lokal di HP:** Follow kanal, kategori favorit, dan riwayat pencarian tidak disinkronkan ke server Twitch (gunakan fitur Backup JSON saat ganti HP).
 - **VOD chat replay & lanjut tonton belum tersedia:** VOD saat ini diputar dari awal tanpa replay chat tersinkronisasi. Keduanya dijadwalkan untuk `v1.2.0`.
 - **VOD khusus subscriber dibuka di browser:** Pembayaran langganan tidak ditangani di dalam aplikasi.
-- **Bukan ad blocker:** Overlay kucing hanya menemani dan mengecilkan volume selama jeda iklan berlangsung, bukan melewati atau menghapus iklan Twitch. (Tekan tahan badge waktu `Ad` jika sewaktu-waktu perlu menyembunyikan overlay.)
+- **Jeda komersial tidak dilewati atau dihapus:** Overlay kucing hanya menemani dan mengecilkan volume demi kenyamanan selama jeda komersial berlangsung; fitur ini tidak memblokir, melewati, atau menghapus iklan Twitch. (Tekan tahan badge waktu `Ad` jika sewaktu-waktu perlu menyembunyikan overlay.)
+
+## Disclaimer
+
+**Twitch NITRO** adalah **klien pihak ketiga tidak resmi dan independen** yang **tidak berafiliasi dengan, tidak didukung oleh, tidak disponsori oleh, dan tidak terkait dengan Twitch Interactive, Inc.** maupun Amazon.com, Inc.
+
+"Twitch", logo Twitch, serta seluruh nama, logo, produk, layanan, desain, dan slogan terkait merupakan merek dagang milik **Twitch Interactive, Inc.** atau afiliasinya. Seluruh konten, siaran, dan emote adalah hak milik kreator serta pemegang hak masing-masing.
+
+## Lisensi
+
+Dirilis di bawah lisensi MIT — lihat [LICENSE](LICENSE).
 
 ---
 
