@@ -2,6 +2,16 @@
 
 All notable changes to **Twitch NITRO** are documented in this file.
 
+## [1.0.1]
+
+### Changed
+- Enabled **AMOLED Pure Black (`#000000`)** by default on fresh installs and settings resets, including the cold-start splash screen and system window backgrounds.
+- Set **Live Preview** default mode to **Always** on fresh installs and settings resets.
+
+### Fixed
+- Prevented stale Coil disk caching on live stream thumbnails.
+- Captured the exact Coil `memoryCacheKey` for flicker-free live thumbnail refreshes.
+
 ## [1.0.0] — Local-First Release
 
 First stable local-first Android release built on `twitch-core` (Rust) + UniFFI + Kotlin Jetpack Compose + AndroidX Media3.
