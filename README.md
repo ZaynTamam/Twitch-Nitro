@@ -11,7 +11,7 @@
 <br />
 
 <a href="https://github.com/ZaynTamam/twitch-nitro/releases/latest/download/twitch-nitro-arm64.apk">
-  <img src="https://img.shields.io/badge/Download_APK-v1.0.0-9146FF?style=for-the-badge&logo=android&logoColor=white" height="44" alt="Download APK" />
+  <img src="https://img.shields.io/badge/Download_APK-v1.0.1-9146FF?style=for-the-badge&logo=android&logoColor=white" height="44" alt="Download APK" />
 </a>
 
 <sub>7.42 MiB (7.78 MB) · Android 8.0+ (arm64-v8a) · <a href="https://github.com/ZaynTamam/twitch-nitro/releases">All releases</a></sub>

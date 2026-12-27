@@ -398,11 +398,11 @@ class ViewerCountFormatTest {
     @Test
     fun appSettingsHasExpectedDefaults() {
         val defaults = AppSettings()
-        assertFalse(defaults.amoledBlack)
+        assertTrue(defaults.amoledBlack)
         assertEquals(StartTab.HOME_LIVE, defaults.startTab)
         assertEquals(DefaultQualityPref.AUTO, defaults.defaultWifiQuality)
         assertEquals(DefaultQualityPref.AUTO, defaults.defaultCellularQuality)
-        assertEquals(LivePreviewMode.WIFI_ONLY, defaults.livePreviewMode)
+        assertEquals(LivePreviewMode.ALWAYS, defaults.livePreviewMode)
     }
 
     @Test
